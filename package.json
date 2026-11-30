@@ -25,13 +25,14 @@
   "scripts": {
     "build": "make app",
     "build:dev": "make dev",
-    "test": "node test.mjs && node test-contract.mjs && node test-released35.mjs && node test-dict-decoding.mjs && npm run test:types",
-    "test:examples": "node test-examples.mjs",
+    "test": "node test.mjs && node test-contract.mjs && node test-released35.mjs && node test-dict-decoding.mjs && node test-sdk-abi.mjs && npm run test:types",
+    "test:examples": "node test-examples.mjs && node test-sdk-abi-browser.mjs",
     "prepublishOnly": "npm run build && npm test && npm run test:examples",
     "serve": "python3 -m http.server 8080",
     "test:types": "tsc --noEmit --strict --target ES2020 --module NodeNext --moduleResolution NodeNext test/typed-timespan.ts",
     "test:wire4": "node test-released35.mjs && node test-contract.mjs && node test-timespan-allocation-unit.mjs && npm run test:types",
-    "test:wire4:examples": "node test-wire4-examples.mjs"
+    "test:wire4:examples": "node test-wire4-examples.mjs",
+    "test:sdk-abi:browser": "node test-sdk-abi-browser.mjs"
   },
   "keywords": [
     "rayforce",

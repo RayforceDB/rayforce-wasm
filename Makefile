@@ -236,6 +236,7 @@ EXPORTED_FUNCTIONS = [ \
 	'_table_upsert', \
 	'_intern_symbol', \
 	'_global_set', \
+	'_dispose_owned_error', \
 	'_get_type_name' \
 ]
 

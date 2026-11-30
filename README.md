@@ -34,8 +34,23 @@ than treating their text as numeric IDs. This narrowly adapts the dictionary
 key/retained-wrapper cleanup from PR #5, with explicit own-property handling for
 `__proto__`. It covers SYM-key dictionaries with LIST values; it does not add a
 lossless JS representation for every possible native dictionary key/value layout.
-The broader index/legalized-i64 ABI and list-construction changes in PR #5 remain
-separate and are not incorporated by this dictionary fix.
+The index/length ABI and wrapper ownership changes also adapt kurumpa's PR #5,
+with corrections for the pinned v3.5.0 core. JS-facing indices and lengths use
+validated doubles rather than legalized non-final `int64_t` parameters. Raw
+WASM callers must use the updated index/length signatures, not the previous
+legalized low/high argument convention. SDK vector byte capacity is checked
+before narrowing to wasm32 `size_t`. SDK-created list
+items are released after the container retains them; `set()`, `unset()` and list
+mutations copy diagnostics before disposing newly owned errors, without freeing
+borrowed input-error aliases. The query builder removes its temporary binding
+after execution. Returned object handles still need `.drop()`.
+
+String and name constructors pass explicit UTF-8 byte lengths, not UTF-16 code
+unit counts or first-NUL scans. Embedded NUL bytes are preserved in engine string
+storage; the existing C-string-based JS string getters can still stop at NUL.
+This does not make arbitrary raw pointer/span arguments safe. Other legacy
+scalar I64/TIMESTAMP constructors and returns still have legalized-i64 precision
+limitations; exact TIMESPAN support below does not certify all 64-bit bridges.
 
 Durations are signed **nanoseconds**, not JS dates. `rf.timespan(1n)` creates one
 nanosecond; `.value` is exact `bigint`. `.toJS()` returns `bigint` or `null`.
@@ -45,8 +60,8 @@ while `typedArray` and `at(i, true)` expose the raw bits. Use `set()` for
 mutation: it maintains NULL hints, drops stale indexes and handles copy-on-write.
 Raw typed-array writes bypass those guarantees. Cached typed-array views can also
 become invalid when WASM memory grows; this update does not repair the general
-SDK view-refresh behavior. Numeric constructor
-arguments must be safe integers; use bigint for larger exact counts.
+SDK view-refresh behavior. Numeric TIMESPAN constructor
+arguments must be safe integers; use bigint for larger exact nanosecond values.
 
 The WASM build does not provide native TCP/SHM/RDMA or native REPL completion.
 Native inline index files contain pointer-width-specific layouts. WASM uses

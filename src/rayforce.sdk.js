@@ -89,6 +89,21 @@ const TYPED_ARRAY_MAP = {
   [Types.SYM]: BigInt64Array,
 };
 
+// Keys in decoded objects come from user data (dict keys, column names), so a
+// plain `obj[key] = v` silently drops `__proto__`: it hits Object.prototype's
+// setter instead of creating an own property, and an object value would even
+// re-point the result's prototype.  defineProperty makes every key round-trip
+// as an own enumerable data property while keeping Object.prototype available
+// on the result (so `.hasOwnProperty`, spread and JSON.stringify behave).
+function setOwn(obj, key, value) {
+  Object.defineProperty(obj, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
 // ============================================================================
 // Main SDK Class
 // ============================================================================
@@ -135,6 +150,8 @@ class RayforceSDK {
     // Error info
     this._getErrorCode    = w.cwrap('get_error_code',    'string', ['number']);
     this._getErrorMessage = w.cwrap('get_error_message', 'string', ['number']);
+    // Only newly owned mutation errors; never borrowed input/result aliases.
+    this._disposeOwnedError = w.cwrap('dispose_owned_error', null, ['number']);
     this._getErrorTrace   = w.cwrap('get_error_trace',   'number', []);
 
     // Memory access for zero-copy views
@@ -263,6 +280,20 @@ class RayforceSDK {
   // ==========================================================================
   // Type Wrapping
   // ==========================================================================
+
+  // Fresh constructor results only, never borrowed inputs/passthrough errors.
+  _constructorPtr(ptr, operation) {
+    if (!ptr) throw new Error(`${operation}: engine allocation failed`);
+    const type = this._getObjType(ptr);
+    if (type === Types.ERR) {
+      let message;
+      try { message = this._getErrorMessage(ptr); }
+      finally { this._disposeOwnedError(ptr); }
+      throw new Error(`${operation}: ${message}`);
+    }
+    if (type === Types.NULL) throw new Error(`${operation}: engine returned null`);
+    return ptr;
+  }
 
   /**
    * Wrap a raw pointer in the appropriate RayObject subclass
@@ -453,7 +484,7 @@ class RayforceSDK {
    * @returns {Sym}
    */
   symbol(value) {
-    return new Sym(this, this._initSymbolStr(value, value.length));
+    return new Sym(this, this._initSymbolStr(value, this._wasm.lengthBytesUTF8(value)));
   }
 
   /**
@@ -462,7 +493,7 @@ class RayforceSDK {
    * @returns {RayString}
    */
   string(value) {
-    return new RayString(this, this._initStringStr(value, value.length));
+    return new RayString(this, this._initStringStr(value, this._wasm.lengthBytesUTF8(value)));
   }
 
   /**
@@ -477,7 +508,7 @@ class RayforceSDK {
       // v2 vectors are growable; init_vector takes a capacity hint, then
       // each push appends.  For typed numeric vectors we still allocate
       // up-front and write through the typed-array view for speed.
-      const vec = new Vector(this, this._initVector(type, arr.length), type);
+      const vec = new Vector(this, this._constructorPtr(this._initVector(type, arr.length), 'vector()'), type);
       const view = vec.typedArray;
       let hasTimespanNull = false;
       for (let i = 0; i < arr.length; i++) {
@@ -485,7 +516,7 @@ class RayforceSDK {
           view[i] = arr[i];
           hasTimespanNull ||= arr[i] === TIMESPAN_NULL;
         } else if (type === Types.I64 || type === Types.TIMESTAMP || type === Types.SYM) {
-          view[i] = BigInt(type === Types.SYM ? this._internSymbol(arr[i], arr[i].length) : arr[i]);
+          view[i] = BigInt(type === Types.SYM ? this._internSymbol(arr[i], this._wasm.lengthBytesUTF8(arr[i])) : arr[i]);
         } else {
           view[i] = arr[i];
         }
@@ -493,7 +524,7 @@ class RayforceSDK {
       if (hasTimespanNull) this._timespanVecMarkNulls(vec.ptr);
       return vec;
     }
-    return new Vector(this, this._initVector(type, lengthOrData), type);
+    return new Vector(this, this._constructorPtr(this._initVector(type, lengthOrData), 'vector()'), type);
   }
 
   /**
@@ -503,13 +534,16 @@ class RayforceSDK {
    */
   list(items) {
     const len = items ? items.length : 0;
-    const list = new List(this, this._initList(len));
-    if (items) {
-      for (let i = 0; i < items.length; i++) {
-        list.set(i, items[i]);
+    const list = new List(this, this._constructorPtr(this._initList(len), 'list()'));
+    try {
+      if (items) {
+        for (let i = 0; i < items.length; i++) list.set(i, items[i]);
       }
+      return list;
+    } catch (err) {
+      list.drop();
+      throw err;
     }
-    return list;
   }
 
   /**
@@ -520,13 +554,19 @@ class RayforceSDK {
   dict(obj) {
     const keys = Object.keys(obj);
     const keyVec = this.vector(Types.SYM, keys.length);
-    const keyView = keyVec.typedArray;
-    for (let i = 0; i < keys.length; i++) {
-      keyView[i] = BigInt(this._internSymbol(keys[i], keys[i].length));
+    let valList;
+    try {
+      const keyView = keyVec.typedArray;
+      for (let i = 0; i < keys.length; i++) {
+        keyView[i] = BigInt(this._internSymbol(keys[i], this._wasm.lengthBytesUTF8(keys[i])));
+      }
+      valList = this.list(Object.values(obj));
+      // init_dict retains both sides; our wrappers remain ours.
+      return new Dict(this, this._initDict(keyVec._ptr, valList._ptr));
+    } finally {
+      if (valList) valList.drop();
+      keyVec.drop();
     }
-
-    const valList = this.list(Object.values(obj).map(v => this._toRayObject(v)));
-    return new Dict(this, this._initDict(keyVec._ptr, valList._ptr));
   }
 
   /**
@@ -537,17 +577,23 @@ class RayforceSDK {
   table(columns) {
     const colNames = Object.keys(columns);
     const keyVec = this.vector(Types.SYM, colNames.length);
-    const keyView = keyVec.typedArray;
-    for (let i = 0; i < colNames.length; i++) {
-      keyView[i] = BigInt(this._internSymbol(colNames[i], colNames[i].length));
+    let valList;
+    try {
+      const keyView = keyVec.typedArray;
+      for (let i = 0; i < colNames.length; i++) {
+        keyView[i] = BigInt(this._internSymbol(colNames[i], this._wasm.lengthBytesUTF8(colNames[i])));
+      }
+      valList = this.list();
+      for (const name of colNames) {
+        const col = this._arrayToVector(columns[name]);
+        try { valList.push(col); }
+        finally { col.drop(); }
+      }
+      return new Table(this, this._initTable(keyVec._ptr, valList._ptr));
+    } finally {
+      if (valList) valList.drop();
+      keyVec.drop();
     }
-
-    const valList = this.list();
-    for (const name of colNames) {
-      valList.push(this._arrayToVector(columns[name]));
-    }
-
-    return new Table(this, this._initTable(keyVec._ptr, valList._ptr));
   }
 
   /**
@@ -574,8 +620,8 @@ class RayforceSDK {
     } else if (first instanceof Date) {
       type = Types.TIMESTAMP;
     } else {
-      // Default to list for mixed types
-      return this.list(arr.map(v => this._toRayObject(v)));
+      // Default to list for mixed types (List.set owns the conversions)
+      return this.list(arr);
     }
 
     const vec = this.vector(type, arr.length);
@@ -583,7 +629,7 @@ class RayforceSDK {
 
     for (let i = 0; i < arr.length; i++) {
       if (type === Types.SYM) {
-        view[i] = BigInt(this._internSymbol(arr[i], arr[i].length));
+        view[i] = BigInt(this._internSymbol(arr[i], this._wasm.lengthBytesUTF8(arr[i])));
       } else if (type === Types.I64 || type === Types.TIMESTAMP) {
         if (arr[i] instanceof Date) {
           const epoch = new Date(2000, 0, 1);
@@ -632,8 +678,57 @@ class RayforceSDK {
    */
   set(name, value) {
     const sym = this.symbol(name);
-    const val = value instanceof RayObject ? value : this._toRayObject(value);
-    this._globalSet(sym._ptr, val._ptr);
+    const temp = !(value instanceof RayObject);
+    let val;
+    try {
+      val = temp ? this._toRayObject(value) : value;
+      // ray_env_set retains `val` into the binding, so both of our handles
+      // are still ours to drop.  The pointer global_set returns is borrowed
+      // from that binding — never wrap or drop it.
+      const ptr = this._globalSet(sym._ptr, val._ptr);
+      // A full env table (or a reserved name) comes back as an error block.
+      // Swallowing it turned a failed bind into a baffling "name undefined"
+      // from whatever read the binding next.
+      if (ptr && ptr !== val._ptr && this._isObjError(ptr)) {
+        // Success returns borrowed val, including an error-valued binding.
+        // Snapshot before disposing only a newly allocated failure result.
+        let message;
+        try {
+          message = this._getErrorMessage(ptr);
+        } finally {
+          if (ptr !== val._ptr && ptr !== sym._ptr) this._disposeOwnedError(ptr);
+        }
+        throw new Error(`set(${name}) failed: ${message}`);
+      }
+    } finally {
+      if (temp && val) val.drop();
+      sym.drop();
+    }
+  }
+
+  /**
+   * Delete a global binding, releasing the engine's ref to its value.
+   * Deleting an absent name is a no-op.
+   * @param {string} name
+   */
+  unset(name) {
+    const sym = this.symbol(name);
+    try {
+      // global_set forwards a NULL value to ray_env_set, whose documented
+      // contract for NULL is "delete the slot and release its value".
+      const ptr = this._globalSet(sym._ptr, 0);
+      if (ptr && this._isObjError(ptr)) {
+        let message;
+        try {
+          message = this._getErrorMessage(ptr);
+        } finally {
+          if (ptr !== sym._ptr) this._disposeOwnedError(ptr);
+        }
+        throw new Error(`unset(${name}) failed: ${message}`);
+      }
+    } finally {
+      sym.drop();
+    }
   }
 
   /**
@@ -1259,8 +1354,15 @@ class List extends RayObject {
    */
   set(idx, value) {
     if (idx < 0) idx = this.length + idx;
-    const obj = value instanceof RayObject ? value : this._sdk._toRayObject(value);
-    this._ptr = this._sdk._vecSetIdx(this._ptr, idx, obj._ptr);
+    const temp = !(value instanceof RayObject);
+    const obj = temp ? this._sdk._toRayObject(value) : value;
+    try {
+      this._rebind(this._sdk._vecSetIdx(this._ptr, idx, obj._ptr), 'set', obj._ptr);
+    } finally {
+      // The list took its own ref; wrappers we minted here are ours to drop.
+      // Caller-supplied RayObjects stay owned by the caller.
+      if (temp) obj.drop();
+    }
   }
 
   /**
@@ -1268,8 +1370,39 @@ class List extends RayObject {
    * new) parent pointer returned by ray_list_append.
    */
   push(value) {
-    const obj = value instanceof RayObject ? value : this._sdk._toRayObject(value);
-    this._ptr = this._sdk._vecPush(this._ptr, obj._ptr);
+    const temp = !(value instanceof RayObject);
+    const obj = temp ? this._sdk._toRayObject(value) : value;
+    try {
+      this._rebind(this._sdk._vecPush(this._ptr, obj._ptr), 'push', obj._ptr);
+    } finally {
+      if (temp) obj.drop();
+    }
+  }
+
+  /**
+   * Adopt the pointer returned by a COW list op.  Rebinding unconditionally
+   * would let a failed op replace a live list with null or an error object,
+   * turning a binding fault into silent data loss — surface it instead.
+   * @param {number} ptr
+   * @param {string} op
+   * @param {number} inputPtr borrowed item pointer (may itself be an error)
+   */
+  _rebind(ptr, op, inputPtr) {
+    if (!ptr || this._sdk._isObjNull(ptr)) {
+      throw new Error(`List.${op}() failed: the engine returned null`);
+    }
+    if (this._sdk._isObjError(ptr)) {
+      // Native passthrough errors may alias an input. Only a fresh result is
+      // ours to dispose; the caller's item and original list remain theirs.
+      let message;
+      try {
+        message = this._sdk._getErrorMessage(ptr);
+      } finally {
+        if (ptr !== inputPtr && ptr !== this._ptr) this._sdk._disposeOwnedError(ptr);
+      }
+      throw new Error(`List.${op}() failed: ${message}`);
+    }
+    this._ptr = ptr;
   }
 
   /**
@@ -1279,11 +1412,19 @@ class List extends RayObject {
   toJS() {
     const result = [];
     for (let i = 0; i < this.length; i++) {
-      result.push(this.at(i).toJS());
+      // at() hands back an owned ref (vec_at_idx retains list slots and boxes
+      // everything else fresh); reading through it doesn't consume it.
+      const el = this.at(i);
+      try {
+        result.push(el.toJS());
+      } finally {
+        el.drop();
+      }
     }
     return result;
   }
 
+  // Yielded elements are owned handles and become the consumer's to drop.
   *[globalThis.Symbol.iterator]() {
     for (let i = 0; i < this.length; i++) {
       yield this.at(i);
@@ -1318,9 +1459,16 @@ class Dict extends RayObject {
    * @returns {RayObject}
    */
   get(key) {
-    const keyObj = typeof key === 'string' ? this._sdk.symbol(key) : key;
-    const ptr = this._sdk._dictGet(this._ptr, keyObj._ptr);
-    return this._sdk._wrapPtr(ptr);
+    const temp = typeof key === 'string';
+    const keyObj = temp ? this._sdk.symbol(key) : key;
+    try {
+      // ray_dict_get hands back an owned ref, so the wrapper we return owns
+      // it; the key we minted to look it up is a separate handle.
+      const ptr = this._sdk._dictGet(this._ptr, keyObj._ptr);
+      return this._sdk._wrapPtr(ptr);
+    } finally {
+      if (temp) keyObj.drop();
+    }
   }
 
   /**
@@ -1329,7 +1477,12 @@ class Dict extends RayObject {
    * @returns {boolean}
    */
   has(key) {
-    return !this.get(key).isNull;
+    const value = this.get(key);
+    try {
+      return !value.isNull;
+    } finally {
+      value.drop();  // get() returns an owned ref we never hand out
+    }
   }
 
   /**
@@ -1393,13 +1546,17 @@ class Table extends RayObject {
    * @returns {string[]}
    */
   columnNames() {
-    const cols = this.columns();
-    const names = [];
-    for (let i = 0; i < cols.length; i++) {
-      // at() already converts symbol IDs to strings
-      names.push(cols.at(i));
+    const cols = this.columns();  // table_keys builds a fresh sym vector
+    try {
+      const names = [];
+      for (let i = 0; i < cols.length; i++) {
+        // at() already converts symbol IDs to strings
+        names.push(cols.at(i));
+      }
+      return names;
+    } finally {
+      cols.drop();
     }
-    return names;
   }
 
   /**
@@ -1416,7 +1573,7 @@ class Table extends RayObject {
    * @returns {Vector}
    */
   col(name) {
-    return this._sdk._wrapPtr(this._sdk._tableCol(this._ptr, name, name.length));
+    return this._sdk._wrapPtr(this._sdk._tableCol(this._ptr, name, this._sdk._wasm.lengthBytesUTF8(name)));
   }
 
   /**
@@ -1462,12 +1619,16 @@ class Table extends RayObject {
   insert(data) {
     let insertData;
     if (Array.isArray(data)) {
-      insertData = this._sdk.list(data.map(v => this._sdk._toRayObject(v)));
+      insertData = this._sdk.list(data);
     } else {
       insertData = this._sdk.dict(data);
     }
-    const newPtr = this._sdk._tableInsert(this._ptr, insertData._ptr);
-    return this._sdk._wrapPtr(newPtr);
+    try {
+      const newPtr = this._sdk._tableInsert(this._ptr, insertData._ptr);
+      return this._sdk._wrapPtr(newPtr);
+    } finally {
+      insertData.drop();
+    }
   }
 
   /**
@@ -1477,12 +1638,21 @@ class Table extends RayObject {
   toJS() {
     const result = {};
     const names = this.columnNames();
-    const vals = this.values();
-    
-    for (let i = 0; i < names.length; i++) {
-      result[names[i]] = vals.at(i).toJS();
+    const vals = this.values();  // table_vals builds a fresh owned list
+
+    try {
+      for (let i = 0; i < names.length; i++) {
+        const col = vals.at(i);
+        try {
+          setOwn(result, names[i], col.toJS());
+        } finally {
+          col.drop();
+        }
+      }
+    } finally {
+      vals.drop();
     }
-    
+
     return result;
   }
 
@@ -1494,20 +1664,28 @@ class Table extends RayObject {
     const names = this.columnNames();
     const count = this.rowCount;
     const rows = [];
-    
-    for (let i = 0; i < count; i++) {
-      const row = {};
-      for (const name of names) {
-        const column = this.col(name);
-        row[name] = column.at(i);
-        if (typeof row[name] === 'bigint' && column.elementType !== Types.TIMESPAN) {
-          const n = Number(row[name]);
-          row[name] = Number.isSafeInteger(n) ? n : row[name];
+
+    // Each col() retains the column, so the old per-cell lookup leaked one
+    // ref per cell — and re-resolved the name rows × columns times.  Resolve
+    // each column once, read every row through it, then drop.
+    const cols = names.map(name => this.col(name));
+    try {
+      for (let i = 0; i < count; i++) {
+        const row = {};
+        for (let c = 0; c < names.length; c++) {
+          let cell = cols[c].at(i);
+          if (typeof cell === 'bigint' && cols[c].elementType !== Types.TIMESPAN) {
+            const n = Number(cell);
+            if (Number.isSafeInteger(n)) cell = n;
+          }
+          setOwn(row, names[c], cell);
         }
+        rows.push(row);
       }
-      rows.push(row);
+    } finally {
+      for (const col of cols) col.drop();
     }
-    
+
     return rows;
   }
 }
@@ -1700,16 +1878,29 @@ class SelectQuery {
    *
    * v2's ray_select_fn evaluates the dict body as an AST node — its `from:`
    * slot expects an unevaluated symbol/expression, not a raw ray_t* stuffed
-   * in as an i64 atom.  We bind the live table to a temporary global,
-   * render the query as a Rayfall string, eval, then leave the binding for
-   * the caller to clean up (eval's name resolution catches it).
+   * in as an i64 atom.  We bind the live table to a temporary global, render
+   * the query as a Rayfall string, eval, then unbind.
+   *
+   * The unbind is not optional: the global env is a fixed 1024-slot table, so
+   * abandoning one binding per query used to pin every queried table in memory
+   * and then fail outright — around the 700th call ray_env_set returned OOM
+   * and the next eval reported the freshly-made name as undefined.
    * @returns {Table|RayError}
    */
   execute() {
     const sdk = this._sdk;
     const tableSym = `__rfq_${++sdk._cmdCounter}`;
     sdk.set(tableSym, this._table);
+    try {
+      return this._run(tableSym);
+    } finally {
+      sdk.unset(tableSym);
+    }
+  }
 
+  /** @param {string} tableSym */
+  _run(tableSym) {
+    const sdk = this._sdk;
     const parts = [`from: ${tableSym}`];
 
     if (this._selectCols && this._selectCols.length) {

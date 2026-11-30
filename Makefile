@@ -11,14 +11,14 @@
 RAYFORCE_GITHUB = https://github.com/RayforceDB/rayforce.git
 # Pin production builds to a released engine tag. The upstream repository's
 # default branch is `dev`, so cloning without a ref can package unreleased code.
-RAYFORCE_REF ?= v3.0.2
-RAYFORCE_COMMIT ?= d5a44cdb4ec33772104f466a2ca177a74b528041
+RAYFORCE_REF ?= v3.5.0
+RAYFORCE_COMMIT ?= 61a56d835f6c0d0b1ffe4dc82e33537b184de9da
 EXEC_DIR = $(shell pwd)
 BUILD_DIR = $(EXEC_DIR)/build
 DIST_DIR = $(EXEC_DIR)/dist
 SRC_DIR = $(EXEC_DIR)/src
 OBJ_DIR = $(BUILD_DIR)/obj
-RAYFORCE_PATCH = $(EXEC_DIR)/patches/rayforce-v3.0.2-wasm.patch
+RAYFORCE_PATCH = $(EXEC_DIR)/patches/rayforce-v3.5.0-wasm.patch
 
 # Use the pinned nested checkout by default; external source requires an explicit override.
 # Core layout: public umbrella header in include/, sources nested under src/{core,io,lang,mem,ops,store,table,vec}.
@@ -79,7 +79,10 @@ WASM_CFLAGS = -fPIC -Wall -std=$(STD) -O3 -msimd128 \
 	-DSYS_MALLOC $(RAYFORCE_DEFS)
 
 # Match the core codec's strict arithmetic even in the optimized WASM build.
-FP_STRICT_store/enc_alp = -fno-fast-math -fno-unsafe-math-optimizations -fno-associative-math -fno-reciprocal-math -fsigned-zeros -ffp-contract=off
+STRICT_FP_CFLAGS = -fno-fast-math -fno-unsafe-math-optimizations -fno-associative-math -fno-reciprocal-math -fsigned-zeros -ffp-contract=off
+FP_STRICT_store/enc_alp = $(STRICT_FP_CFLAGS)
+FP_STRICT_ops/aggseq = $(STRICT_FP_CFLAGS)
+FP_STRICT_ops/comom = $(STRICT_FP_CFLAGS)
 
 # Debug flags for development
 # -g                 : Debug symbols

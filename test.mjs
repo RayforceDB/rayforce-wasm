@@ -4,7 +4,7 @@ import { init, version, Types } from './dist/index.js';
 assert.equal(version, '0.3.0');
 
 const rf = await init({ singleton: false });
-assert.equal(rf.version, '3.0.2');
+assert.equal(rf.version, '3.5.0');
 assert.equal(rf.eval('(+ (+ 1 2) 3)').toJS(), 6);
 assert.deepEqual(rf.eval('(til 5)').toJS(), [0, 1, 2, 3, 4]);
 

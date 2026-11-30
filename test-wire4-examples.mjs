@@ -66,7 +66,9 @@ try {
   const main = await openPage('/examples/index.html');
   await main.page.waitForFunction(() => globalThis.rf?.version);
 
-  const nativeFrames = JSON.parse(await readFile(join(root, 'test/fixtures/core-fa9bccfd-wire.json'), 'utf8'));
+  const nativeFrames = JSON.parse(await readFile(join(root, 'test/fixtures/core-v3.5.0-wire.json'), 'utf8'));
+  assert.equal(nativeFrames.core, 'v3.5.0/61a56d835f6c0d0b1ffe4dc82e33537b184de9da');
+  assert.equal(nativeFrames.wire, 4);
   assert.deepEqual(await main.page.evaluate((frames) => {
     const rf = globalThis.rf;
     const duration = rf.timespan(9007199254740993n);
@@ -136,7 +138,7 @@ try {
   assert.deepEqual(minimal.runtimeErrors, [], `minimal example page errors: ${minimal.runtimeErrors.join('\n')}`);
   await minimal.page.close();
 
-  console.log('PRIVATE_FA9_WIRE4_BROWSER_PASS: duration/native4 diagnostic/writer4 plus 15 expressions, 11 demos and local-intercepted CDN');
+  console.log('RELEASED_350_WIRE4_BROWSER_PASS: duration/native4 diagnostic/writer4 plus 15 expressions, 11 demos and local-intercepted CDN');
 } finally {
   await browser.close();
   await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));

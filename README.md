@@ -29,10 +29,13 @@ v3.5.0, with generators alongside them. The earlier immutable dev preview is
 no longer needed to obtain wire4 support. These checks are not the full core
 suite, a sanitizer/fault-injection campaign or authorization to publish npm.
 
-A separate inherited SDK issue remains: `Dict.toJS()` decodes SYM keys a second
-time and can collapse them to the empty key. Direct named `Dict.get()` read
-the native fixture correctly, but that does not fix object conversion. The
-dict-conversion repair is part of PR #5, not yet incorporated into this draft.
+Dictionary conversion and iteration use the already-decoded SYM keys rather
+than treating their text as numeric IDs. This narrowly adapts the dictionary
+key/retained-wrapper cleanup from PR #5, with explicit own-property handling for
+`__proto__`. It covers SYM-key dictionaries with LIST values; it does not add a
+lossless JS representation for every possible native dictionary key/value layout.
+The broader index/legalized-i64 ABI and list-construction changes in PR #5 remain
+separate and are not incorporated by this dictionary fix.
 
 Durations are signed **nanoseconds**, not JS dates. `rf.timespan(1n)` creates one
 nanosecond; `.value` is exact `bigint`. `.toJS()` returns `bigint` or `null`.

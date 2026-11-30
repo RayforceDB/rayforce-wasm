@@ -1340,21 +1340,37 @@ class Dict extends RayObject {
     const result = {};
     const keys = this.keys();
     const vals = this.values();
-    
-    for (let i = 0; i < keys.length; i++) {
-      const keyStr = this._sdk._symbolToStr(Number(keys.at(i)));
-      result[keyStr] = vals.at(i).toJS();
+    // Adapted from kurumpa's PR #5: SYM Vector.at() already returns text.
+    // Accessor wrappers retain containers; List.at() retains each value.
+    try {
+      for (let i = 0; i < keys.length; i++) {
+        const value = vals.at(i);
+        try {
+          Object.defineProperty(result, keys.at(i), {
+            value: value.toJS(), writable: true, enumerable: true, configurable: true,
+          });
+        } finally {
+          value.drop();
+        }
+      }
+    } finally {
+      vals.drop();
+      keys.drop();
     }
-    
     return result;
   }
 
+  // Yielded value handles belong to the consumer, even on an early break.
   *[globalThis.Symbol.iterator]() {
     const keys = this.keys();
     const vals = this.values();
-    for (let i = 0; i < keys.length; i++) {
-      const keyStr = this._sdk._symbolToStr(Number(keys.at(i)));
-      yield [keyStr, vals.at(i)];
+    try {
+      for (let i = 0; i < keys.length; i++) {
+        yield [keys.at(i), vals.at(i)];
+      }
+    } finally {
+      vals.drop();
+      keys.drop();
     }
   }
 }

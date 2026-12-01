@@ -26,7 +26,7 @@ export declare function reset(): void;
 export declare function evaluate(code: string): RayObject;
 
 export declare const create: {
-  readonly i64: (value: number | bigint) => ReturnType<RayforceSDK['i64']>;
+  readonly i64: (value: number | bigint | null) => ReturnType<RayforceSDK['i64']>;
   readonly f64: (value: number) => ReturnType<RayforceSDK['f64']>;
   readonly string: (value: string) => ReturnType<RayforceSDK['string']>;
   readonly symbol: (value: string) => ReturnType<RayforceSDK['symbol']>;

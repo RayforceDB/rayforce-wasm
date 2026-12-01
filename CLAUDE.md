@@ -184,12 +184,14 @@ console.log(table.toRows());
 ### Constructors
 - `init_b8`, `init_u8`, `init_i16`, `init_i32`, `init_i64`, `init_f32`, `init_f64`
 - `init_date`, `init_time`, `init_timestamp`
+- `init_i64_parts(lo, hi)` - exact I64 atom (the SDK uses this, not `init_i64`)
 - `init_symbol_str`, `init_string_str`
 - `init_vector`, `init_list`, `init_dict`, `init_table`
 
 ### Readers
 - `read_b8`, `read_u8`, `read_i16`, `read_i32`, `read_i64`, `read_f32`, `read_f64`
 - `read_date`, `read_time`, `read_timestamp`
+- `read_i64_lo`, `read_i64_hi` - exact I64 atom halves
 - `read_symbol_id`, `symbol_to_str`
 - `str_atom_ptr`, `str_atom_len`, `str_vec_get` (RAY_STR helpers)
 - `get_error_code`, `get_error_message`, `get_error_trace`, `get_error_info`

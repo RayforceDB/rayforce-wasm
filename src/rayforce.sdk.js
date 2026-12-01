@@ -109,6 +109,47 @@ function setOwn(obj, key, value) {
 // ============================================================================
 
 const TIMESPAN_NULL = -(1n << 63n);
+const I64_NULL = -(1n << 63n);  // the engine's 0Nl sentinel (INT64_MIN)
+const I32_NULL = -(2 ** 31);     // 0Ni (INT32_MIN)
+const I16_NULL = -(2 ** 15);     // 0Nh (INT16_MIN)
+// 32-bit-and-narrower vector types whose minimum value is the engine's null
+// sentinel (0Nh, 0Ni, 0Nd, 0Nt).
+const INT_NULLS = {
+  [Types.I16]: I16_NULL, [Types.I32]: I32_NULL,
+  [Types.DATE]: I32_NULL, [Types.TIME]: I32_NULL,
+};
+
+// Temporal values are UTC throughout, as in the engine: DATE counts days and
+// TIMESTAMP nanoseconds from 2000-01-01T00:00:00Z, TIME is milliseconds since
+// UTC midnight.  A JS Date is an instant; converting through the host's local
+// timezone would shift every value by the machine's offset.
+const EPOCH_MS = Date.UTC(2000, 0, 1);
+const DAY_MS = 86400000;
+function instantMs(date) {
+  const ms = date.getTime();
+  if (Number.isNaN(ms)) throw new RangeError('Invalid Date');
+  return ms;
+}
+const dateToDays = date => Math.floor((instantMs(date) - EPOCH_MS) / DAY_MS);
+const dateToDayMs = date => ((instantMs(date) % DAY_MS) + DAY_MS) % DAY_MS;
+// A JS Date spans +/-8.64e15 ms, about a thousand times the signed 64-bit
+// nanosecond range (1707-09-22 .. 2292-04-10), so the product is checked: both
+// the lo/hi atom bridge and a BigInt64Array store would wrap it silently.
+function dateToNs(date) {
+  const ns = BigInt(instantMs(date) - EPOCH_MS) * 1000000n;
+  if (ns < -(1n << 63n) || ns > (1n << 63n) - 1n) throw new RangeError('Date outside the TIMESTAMP range');
+  return ns;
+}
+const DATE_CONVERTERS = {
+  [Types.TIMESTAMP]: dateToNs, [Types.DATE]: dateToDays, [Types.TIME]: dateToDayMs,
+};
+function timestampBits(value) {
+  if (value === null) return I64_NULL;
+  if (value instanceof Date) return dateToNs(value);
+  const ns = typeof value === 'bigint' ? value : BigInt(Math.trunc(Number(value)));
+  if (ns < -(1n << 63n) || ns > (1n << 63n) - 1n) throw new RangeError('TIMESTAMP outside signed 64-bit range');
+  return ns;
+}
 function timespanBits(value) {
   if (value === null) return TIMESPAN_NULL;
   if (typeof value !== 'bigint' && (typeof value !== 'number' || !Number.isSafeInteger(value))) {
@@ -170,6 +211,10 @@ class RayforceSDK {
     this._initDate       = w.cwrap('init_date',        'number', ['number']);
     this._initTime       = w.cwrap('init_time',        'number', ['number']);
     this._initTimestamp  = w.cwrap('init_timestamp',   'number', ['number']);
+    this._initTimestampParts = w.cwrap('init_timestamp_parts', 'number', ['number', 'number']);
+    this._initI64Parts   = w.cwrap('init_i64_parts',   'number', ['number', 'number']);
+    this._readI64Lo      = w.cwrap('read_i64_lo',      'number', ['number']);
+    this._readI64Hi      = w.cwrap('read_i64_hi',      'number', ['number']);
     this._initTimespanParts = w.cwrap('init_timespan_parts', 'number', ['number', 'number']);
     this._readTimespanLo = w.cwrap('read_timespan_lo', 'number', ['number']);
     this._readTimespanHi = w.cwrap('read_timespan_hi', 'number', ['number']);
@@ -379,12 +424,12 @@ class RayforceSDK {
   }
 
   /**
-   * Create a 16-bit integer
-   * @param {number} value
+   * Create a 16-bit integer; `null` makes the null atom (0Nh)
+   * @param {number|null} value
    * @returns {I16}
    */
   i16(value) {
-    return new I16(this, this._initI16(value | 0));
+    return new I16(this, this._initI16(value === null ? I16_NULL : value | 0));
   }
 
   /**
@@ -397,22 +442,29 @@ class RayforceSDK {
   }
 
   /**
-   * Create a 32-bit integer
-   * @param {number} value
+   * Create a 32-bit integer; `null` makes the null atom (0Ni)
+   * @param {number|null} value
    * @returns {I32}
    */
   i32(value) {
-    return new I32(this, this._initI32(value | 0));
+    return new I32(this, this._initI32(value === null ? I32_NULL : value | 0));
   }
 
   /**
-   * Create a 64-bit integer
-   * @param {number|bigint} value
+   * Create a 64-bit integer.  Pass a bigint for values beyond 2^53; a
+   * fractional number is truncated toward zero.  `null` makes the null
+   * atom (0Nl).
+   * @param {number|bigint|null} value
    * @returns {I64}
    */
   i64(value) {
-    // Note: JS number can only safely represent up to 2^53
-    return new I64(this, this._initI64(Number(value)));
+    // The value crosses as explicit (lo, hi) words: a bare int64_t parameter
+    // is legalized into two i32s and a one-'number' cwrap drops the high one.
+    const v = value === null ? I64_NULL
+      : typeof value === 'bigint' ? value : BigInt(Math.trunc(Number(value)));
+    if (v < -(1n << 63n) || v > (1n << 63n) - 1n) throw new RangeError('I64 outside signed 64-bit range');
+    return new I64(this, this._constructorPtr(
+      this._initI64Parts(Number(v & 0xffffffffn), Number(BigInt.asIntN(32, v >> 32n))), 'i64()'));
   }
 
   /**
@@ -425,37 +477,26 @@ class RayforceSDK {
   }
 
   /**
-   * Create a date (days since 2000-01-01)
-   * @param {number|Date} value - Days or JS Date object
+   * Create a date (days since 2000-01-01).  A JS Date gives its UTC calendar
+   * day; `null` makes the null atom (0Nd).
+   * @param {number|Date|null} value - Days or JS Date object
    * @returns {RayDate}
    */
   date(value) {
-    let days;
-    if (value instanceof Date) {
-      // Convert JS Date to days since 2000-01-01
-      const epoch = new Date(2000, 0, 1);
-      days = Math.floor((value - epoch) / (1000 * 60 * 60 * 24));
-    } else {
-      days = value | 0;
-    }
+    const days = value === null ? I32_NULL
+      : value instanceof Date ? dateToDays(value) : value | 0;
     return new RayDate(this, this._initDate(days));
   }
 
   /**
-   * Create a time (milliseconds since midnight)
-   * @param {number|Date} value - Milliseconds or JS Date object
+   * Create a time (milliseconds since midnight).  A JS Date gives its UTC
+   * time of day; `null` makes the null atom (0Nt).
+   * @param {number|Date|null} value - Milliseconds or JS Date object
    * @returns {RayTime}
    */
   time(value) {
-    let ms;
-    if (value instanceof Date) {
-      ms = value.getHours() * 3600000 + 
-           value.getMinutes() * 60000 + 
-           value.getSeconds() * 1000 + 
-           value.getMilliseconds();
-    } else {
-      ms = value | 0;
-    }
+    const ms = value === null ? I32_NULL
+      : value instanceof Date ? dateToDayMs(value) : value | 0;
     return new RayTime(this, this._initTime(ms));
   }
 
@@ -468,19 +509,17 @@ class RayforceSDK {
   }
 
   /**
-   * Create a timestamp (nanoseconds since 2000-01-01).
-   * @param {number|bigint|Date} value
+   * Create a timestamp (nanoseconds since 2000-01-01T00:00:00Z).  A JS Date
+   * is converted as the UTC instant it is; pass a bigint for exact
+   * nanoseconds; `null` makes the null atom (0Np).
+   * @param {number|bigint|Date|null} value
    * @returns {RayTimestamp}
    */
   timestamp(value) {
-    let ns;
-    if (value instanceof Date) {
-      const epoch = new Date(2000, 0, 1);
-      ns = Number(value - epoch) * 1000000; // ms to ns
-    } else {
-      ns = Number(value);
-    }
-    return new RayTimestamp(this, this._initTimestamp(ns));
+    // (lo, hi) words: nanosecond counts are far past 2^32 and past 2^53.
+    const ns = timestampBits(value);
+    return new RayTimestamp(this, this._constructorPtr(
+      this._initTimestampParts(Number(ns & 0xffffffffn), Number(BigInt.asIntN(32, ns >> 32n))), 'timestamp()'));
   }
 
   /**
@@ -509,7 +548,13 @@ class RayforceSDK {
    */
   vector(type, lengthOrData) {
     if (Array.isArray(lengthOrData)) {
-      const arr = type === Types.TIMESPAN ? lengthOrData.map(timespanBits) : lengthOrData;
+      // Convert before allocating: a rejected input (an out-of-range or
+      // invalid Date, a bad TIMESPAN) must not strand a half-filled vector.
+      const fromDate = DATE_CONVERTERS[type];
+      const arr = type === Types.TIMESPAN ? lengthOrData.map(timespanBits)
+        : fromDate && lengthOrData.some(v => v instanceof Date)
+          ? lengthOrData.map(v => (v instanceof Date ? fromDate(v) : v))
+          : lengthOrData;
       // v2 vectors are growable; init_vector takes a capacity hint, then
       // each push appends.  For typed numeric vectors we still allocate
       // up-front and write through the typed-array view for speed.
@@ -623,7 +668,8 @@ class RayforceSDK {
     } else if (typeof first === 'string') {
       type = Types.SYM;
     } else if (first instanceof Date) {
-      type = Types.TIMESTAMP;
+      // vector() validates every Date before it allocates.
+      return this.vector(Types.TIMESTAMP, arr);
     } else {
       // Default to list for mixed types (List.set owns the conversions)
       return this.list(arr);
@@ -635,13 +681,8 @@ class RayforceSDK {
     for (let i = 0; i < arr.length; i++) {
       if (type === Types.SYM) {
         view[i] = BigInt(this._internSymbol(arr[i], this._wasm.lengthBytesUTF8(arr[i])));
-      } else if (type === Types.I64 || type === Types.TIMESTAMP) {
-        if (arr[i] instanceof Date) {
-          const epoch = new Date(2000, 0, 1);
-          view[i] = BigInt((arr[i] - epoch) * 1000000);
-        } else {
-          view[i] = BigInt(arr[i]);
-        }
+      } else if (type === Types.I64) {
+        view[i] = BigInt(arr[i]);
       } else if (type === Types.B8) {
         view[i] = arr[i] ? 1 : 0;
       } else {
@@ -951,36 +992,58 @@ class U8 extends RayObject {
 class I16 extends RayObject {
   static typeCode = -Types.I16;
   
+  /** Raw value; the null atom shows its sentinel here (see isNull / toJS). */
   get value() {
     return this._sdk._readI16(this._ptr);
   }
+
+  get isNull() { return this.value === I16_NULL; }
   
   toJS() {
-    return this.value;
+    const v = this.value;
+    return v === I16_NULL ? null : v;
   }
 }
 
 class I32 extends RayObject {
   static typeCode = -Types.I32;
   
+  /** Raw value; the null atom shows its sentinel here (see isNull / toJS). */
   get value() {
     return this._sdk._readI32(this._ptr);
   }
+
+  get isNull() { return this.value === I32_NULL; }
   
   toJS() {
-    return this.value;
+    const v = this.value;
+    return v === I32_NULL ? null : v;
   }
 }
 
 class I64 extends RayObject {
   static typeCode = -Types.I64;
   
-  get value() {
-    return this._sdk._readI64(this._ptr);
+  _bits() {
+    return (BigInt(this._sdk._readI64Hi(this._ptr)) << 32n) |
+      BigInt(this._sdk._readI64Lo(this._ptr) >>> 0);
   }
+
+  /**
+   * Exact raw value: a number when it is a safe integer, otherwise a bigint.
+   * The null atom (0Nl) shows its INT64_MIN sentinel here; use isNull or
+   * toJS() to see it as null.
+   */
+  get value() {
+    const v = this._bits();
+    const n = Number(v);
+    return Number.isSafeInteger(n) ? n : v;
+  }
+
+  get isNull() { return this._bits() === I64_NULL; }
   
   toJS() {
-    return this.value;
+    return this.isNull ? null : this.value;
   }
 }
 
@@ -1010,35 +1073,34 @@ class F64 extends RayObject {
 
 class RayDate extends RayObject {
   static typeCode = -Types.DATE;
-  
-  /**
-   * Get days since 2000-01-01
-   */
+
+  /** Days since 2000-01-01; the null atom shows its sentinel here. */
   get value() {
     return this._sdk._readDate(this._ptr);
   }
-  
-  /**
-   * Convert to JS Date
-   */
+
+  get isNull() { return this.value === I32_NULL; }
+
+  /** @returns {Date|null} UTC midnight of the day, or null for 0Nd */
   toJS() {
-    const epoch = new Date(2000, 0, 1);
-    return new Date(epoch.getTime() + this.value * 24 * 60 * 60 * 1000);
+    const days = this.value;
+    return days === I32_NULL ? null : new Date(EPOCH_MS + days * DAY_MS);
   }
 }
 
 class RayTime extends RayObject {
   static typeCode = -Types.TIME;
-  
-  /**
-   * Get milliseconds since midnight
-   */
+
+  /** Milliseconds since midnight; the null atom shows its sentinel here. */
   get value() {
     return this._sdk._readTime(this._ptr);
   }
-  
+
+  get isNull() { return this.value === I32_NULL; }
+
   toJS() {
     const ms = this.value;
+    if (ms === I32_NULL) return null;
     const hours = Math.floor(ms / 3600000);
     const minutes = Math.floor((ms % 3600000) / 60000);
     const seconds = Math.floor((ms % 60000) / 1000);
@@ -1049,17 +1111,25 @@ class RayTime extends RayObject {
 
 class RayTimestamp extends RayObject {
   static typeCode = -Types.TIMESTAMP;
-  
+
   /**
-   * Get nanoseconds since 2000-01-01
+   * Exact nanoseconds since 2000-01-01T00:00:00Z, always a bigint (real
+   * values are far past 2^53).  The null atom shows INT64_MIN here.
    */
   get value() {
-    return this._sdk._readTimestamp(this._ptr);
+    return (BigInt(this._sdk._readI64Hi(this._ptr)) << 32n) |
+      BigInt(this._sdk._readI64Lo(this._ptr) >>> 0);
   }
-  
+
+  get isNull() { return this.value === I64_NULL; }
+
+  /** @returns {Date|null} the instant at millisecond precision, or null for 0Np */
   toJS() {
-    const epoch = new Date(2000, 0, 1);
-    return new Date(epoch.getTime() + this.value / 1000000);
+    const ns = this.value;
+    if (ns === I64_NULL) return null;
+    let ms = ns / 1000000n;
+    if (ns % 1000000n < 0n) ms -= 1n;  // floor, so pre-2000 instants round down
+    return new Date(EPOCH_MS + Number(ms));
   }
 }
 
@@ -1213,6 +1283,9 @@ class Vector extends RayObject {
       return this._sdk._symbolVecGet(this._ptr, idx);
     }
     
+    if (!raw && (this._elementType === Types.I64 || this._elementType === Types.TIMESTAMP) && val === I64_NULL) return null;
+    if (!raw && val === INT_NULLS[this._elementType]) return null;
+
     // Convert BigInt to Number if safe
     if (!raw && typeof val === 'bigint') {
       const n = Number(val);
@@ -1261,11 +1334,15 @@ class Vector extends RayObject {
         if (this._elementType === Types.SYM) {
           return this._sdk._symbolVecGet(this._ptr, idx);
         }
+        if (v === I64_NULL && this._elementType !== Types.SYM) return null;
         const n = Number(v);
         return Number.isSafeInteger(n) ? n : v;
       });
     }
     
+    const intNull = INT_NULLS[this._elementType];
+    if (intNull !== undefined) return arr.map(v => v === intNull ? null : v);
+
     return arr;
   }
 

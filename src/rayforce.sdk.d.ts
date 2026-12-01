@@ -112,8 +112,9 @@ export declare class I32 extends RayObject {
 }
 
 export declare class I64 extends RayObject {
-  readonly value: number;
-  toJS(): number;
+  /** A number when it is a safe integer, otherwise an exact bigint. */
+  readonly value: number | bigint;
+  toJS(): number | bigint;
 }
 
 export declare class F32 extends RayObject {

@@ -170,6 +170,9 @@ class RayforceSDK {
     this._initDate       = w.cwrap('init_date',        'number', ['number']);
     this._initTime       = w.cwrap('init_time',        'number', ['number']);
     this._initTimestamp  = w.cwrap('init_timestamp',   'number', ['number']);
+    this._initI64Parts   = w.cwrap('init_i64_parts',   'number', ['number', 'number']);
+    this._readI64Lo      = w.cwrap('read_i64_lo',      'number', ['number']);
+    this._readI64Hi      = w.cwrap('read_i64_hi',      'number', ['number']);
     this._initTimespanParts = w.cwrap('init_timespan_parts', 'number', ['number', 'number']);
     this._readTimespanLo = w.cwrap('read_timespan_lo', 'number', ['number']);
     this._readTimespanHi = w.cwrap('read_timespan_hi', 'number', ['number']);
@@ -406,13 +409,18 @@ class RayforceSDK {
   }
 
   /**
-   * Create a 64-bit integer
+   * Create a 64-bit integer.  Pass a bigint for values beyond 2^53; a
+   * fractional number is truncated toward zero.
    * @param {number|bigint} value
    * @returns {I64}
    */
   i64(value) {
-    // Note: JS number can only safely represent up to 2^53
-    return new I64(this, this._initI64(Number(value)));
+    // The value crosses as explicit (lo, hi) words: a bare int64_t parameter
+    // is legalized into two i32s and a one-'number' cwrap drops the high one.
+    const v = typeof value === 'bigint' ? value : BigInt(Math.trunc(Number(value)));
+    if (v < -(1n << 63n) || v > (1n << 63n) - 1n) throw new RangeError('I64 outside signed 64-bit range');
+    return new I64(this, this._constructorPtr(
+      this._initI64Parts(Number(v & 0xffffffffn), Number(BigInt.asIntN(32, v >> 32n))), 'i64()'));
   }
 
   /**
@@ -975,8 +983,12 @@ class I32 extends RayObject {
 class I64 extends RayObject {
   static typeCode = -Types.I64;
   
+  /** Exact value: a number when it is a safe integer, otherwise a bigint. */
   get value() {
-    return this._sdk._readI64(this._ptr);
+    const v = (BigInt(this._sdk._readI64Hi(this._ptr)) << 32n) |
+      BigInt(this._sdk._readI64Lo(this._ptr) >>> 0);
+    const n = Number(v);
+    return Number.isSafeInteger(n) ? n : v;
   }
   
   toJS() {

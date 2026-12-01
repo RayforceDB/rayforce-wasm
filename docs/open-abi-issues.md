@@ -3,6 +3,10 @@
 Two defects that PR #7 documents as limits but does not fix. Both were
 measured on a build of `cc1b51d` (core v3.5.0, Emscripten 6.0.6).
 
+**Status:** I64 atoms are fixed on this branch (`rf.i64()` and `I64.value`
+use `init_i64_parts` / `read_i64_lo` / `read_i64_hi`). The temporal scalars
+and the string over-read are still open.
+
 ## 1. i64 scalars cross the JS boundary as 32 bits
 
 ### Cause
@@ -30,7 +34,7 @@ Returns: `read_i64`, `read_timestamp`, `read_symbol_id`, `get_obj_len`,
 heap cannot reach in practice; `read_i64` and `read_timestamp` go wrong on
 ordinary data.
 
-### Observed
+### Observed (before the I64 fix)
 
 | Call | Result | Expected |
 |---|---|---|
@@ -50,10 +54,26 @@ Not affected: i64 and timestamp **vectors** and table columns (they are read
 and written through `BigInt64Array` views), values the engine parses and
 formats itself, and TIMESPAN atoms.
 
-`npm run test:i64` reproduces all of the above. It is not part of `npm test`
-and exits non-zero until the bug is fixed.
+`test-i64-scalars.mjs` covers the I64 rows and runs in `npm test`. The
+timestamp rows are still wrong; their cases are listed there as skipped.
 
-### Fix options
+### What the I64 fix changed
+
+- `rf.i64(value)` accepts a number or a bigint, sends it as (lo, hi), and
+  throws `RangeError` outside the signed 64-bit range or for NaN/Infinity.
+- `I64.value` / `toJS()` return a number when the value is a safe integer and
+  an exact bigint otherwise, matching `Vector.toJS()`. The typings are now
+  `number | bigint`.
+- The legacy `init_i64` / `read_i64` exports are unchanged for raw callers.
+
+### Still open: temporal scalars
+
+`init_date`, `init_time`, `init_timestamp` and `read_timestamp` keep the
+`int64_t` signature, so `rf.timestamp(...)` and timestamp atoms read back
+from `eval` are still wrong. Deferred pending a decision on their JS
+representation.
+
+### Fix options (option 1 is what the I64 fix uses)
 
 1. **lo/hi parts bridges** (recommended). PR #7 already does this for
    TIMESPAN: `init_timespan_parts(uint32_t lo, int32_t hi)`,

@@ -102,13 +102,17 @@ export declare class U8 extends RayObject {
 }
 
 export declare class I16 extends RayObject {
+  /** Raw value; the null atom shows its sentinel here. */
   readonly value: number;
-  toJS(): number;
+  readonly isNull: boolean;
+  toJS(): number | null;
 }
 
 export declare class I32 extends RayObject {
+  /** Raw value; the null atom shows its sentinel here. */
   readonly value: number;
-  toJS(): number;
+  readonly isNull: boolean;
+  toJS(): number | null;
 }
 
 export declare class I64 extends RayObject {
@@ -199,15 +203,15 @@ export declare class Vector<T extends TypedArray = TypedArray> extends RayObject
   readonly typedArray: T;
   
   /** Get element at index */
-  at(idx: number, raw?: boolean): T extends BigInt64Array ? number | bigint | null : number;
+  at(idx: number, raw?: boolean): T extends BigInt64Array ? number | bigint | null : number | null;
   
   /** Set element at index */
   set(idx: number, value: T extends BigInt64Array ? number | bigint | null : number): void;
   
   /** Convert to JS array (copies data) */
-  toJS(): Array<T extends BigInt64Array ? number | bigint | null : number>;
+  toJS(): Array<T extends BigInt64Array ? number | bigint | null : number | null>;
   
-  [Symbol.iterator](): Iterator<T extends BigInt64Array ? number | bigint | null : number>;
+  [Symbol.iterator](): Iterator<T extends BigInt64Array ? number | bigint | null : number | null>;
 }
 
 /**
@@ -425,10 +429,10 @@ export declare class RayforceSDK {
   u8(value: number): U8;
 
   /** Create a 16-bit integer */
-  i16(value: number): I16;
+  i16(value: number | null): I16;
 
   /** Create a 32-bit integer */
-  i32(value: number): I32;
+  i32(value: number | null): I32;
 
   /** Create a 64-bit integer */
   i64(value: number | bigint | null): I64;

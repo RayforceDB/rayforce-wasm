@@ -110,6 +110,11 @@ function setOwn(obj, key, value) {
 
 const TIMESPAN_NULL = -(1n << 63n);
 const I64_NULL = -(1n << 63n);  // the engine's 0Nl sentinel (INT64_MIN)
+const I32_NULL = -(2 ** 31);     // 0Ni (INT32_MIN)
+const I16_NULL = -(2 ** 15);     // 0Nh (INT16_MIN)
+// Integer vector types whose minimum value is the engine's null sentinel.
+// DATE and TIME share the Int32Array layout but are not mapped here.
+const INT_NULLS = { [Types.I16]: I16_NULL, [Types.I32]: I32_NULL };
 function timespanBits(value) {
   if (value === null) return TIMESPAN_NULL;
   if (typeof value !== 'bigint' && (typeof value !== 'number' || !Number.isSafeInteger(value))) {
@@ -383,12 +388,12 @@ class RayforceSDK {
   }
 
   /**
-   * Create a 16-bit integer
-   * @param {number} value
+   * Create a 16-bit integer; `null` makes the null atom (0Nh)
+   * @param {number|null} value
    * @returns {I16}
    */
   i16(value) {
-    return new I16(this, this._initI16(value | 0));
+    return new I16(this, this._initI16(value === null ? I16_NULL : value | 0));
   }
 
   /**
@@ -401,12 +406,12 @@ class RayforceSDK {
   }
 
   /**
-   * Create a 32-bit integer
-   * @param {number} value
+   * Create a 32-bit integer; `null` makes the null atom (0Ni)
+   * @param {number|null} value
    * @returns {I32}
    */
   i32(value) {
-    return new I32(this, this._initI32(value | 0));
+    return new I32(this, this._initI32(value === null ? I32_NULL : value | 0));
   }
 
   /**
@@ -962,24 +967,32 @@ class U8 extends RayObject {
 class I16 extends RayObject {
   static typeCode = -Types.I16;
   
+  /** Raw value; the null atom shows its sentinel here (see isNull / toJS). */
   get value() {
     return this._sdk._readI16(this._ptr);
   }
+
+  get isNull() { return this.value === I16_NULL; }
   
   toJS() {
-    return this.value;
+    const v = this.value;
+    return v === I16_NULL ? null : v;
   }
 }
 
 class I32 extends RayObject {
   static typeCode = -Types.I32;
   
+  /** Raw value; the null atom shows its sentinel here (see isNull / toJS). */
   get value() {
     return this._sdk._readI32(this._ptr);
   }
+
+  get isNull() { return this.value === I32_NULL; }
   
   toJS() {
-    return this.value;
+    const v = this.value;
+    return v === I32_NULL ? null : v;
   }
 }
 
@@ -1239,6 +1252,7 @@ class Vector extends RayObject {
     }
     
     if (!raw && this._elementType === Types.I64 && val === I64_NULL) return null;
+    if (!raw && val === INT_NULLS[this._elementType]) return null;
 
     // Convert BigInt to Number if safe
     if (!raw && typeof val === 'bigint') {
@@ -1294,6 +1308,9 @@ class Vector extends RayObject {
       });
     }
     
+    const intNull = INT_NULLS[this._elementType];
+    if (intNull !== undefined) return arr.map(v => v === intNull ? null : v);
+
     return arr;
   }
 

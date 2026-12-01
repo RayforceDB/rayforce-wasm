@@ -68,6 +68,8 @@ timestamp rows are still wrong; their cases are listed there as skipped.
   `Vector.at()`, `Vector.toJS()` and table rows; `I64.isNull` is true and
   `rf.i64(null)` builds it. `I64.value` and `Vector.at(i, true)` keep the raw
   sentinel. Writing null into an I64 vector from JS is not supported.
+  I16 (`0Nh`) and I32 (`0Ni`) atoms and vectors follow the same rule. DATE,
+  TIME and TIMESTAMP nulls are not mapped yet.
 - The legacy `init_i64` / `read_i64` exports are unchanged for raw callers.
 
 ### Still open: temporal scalars

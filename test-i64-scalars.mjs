@@ -117,6 +117,44 @@ check('null cells in an I64 vector read as null', () => {
   list.drop();
 });
 
+// --- I16 / I32 nulls follow the same rule (0Nh = INT16_MIN, 0Ni = INT32_MIN)
+for (const [name, lit, make, sentinel] of [
+  ['I16', '0Nh', v => rf.i16(v), -(2 ** 15)],
+  ['I32', '0Ni', v => rf.i32(v), -(2 ** 31)],
+]) {
+  check(`a null ${name} atom and vector cell read as null`, () => {
+    const atom = rf.eval(lit);
+    assert.equal(atom.isNull, true);
+    assert.equal(atom.toJS(), null);
+    assert.equal(atom.value, sentinel, 'value keeps the raw sentinel');
+    atom.drop();
+
+    const built = make(null);
+    assert.equal(rf.format(built), lit);
+    built.drop();
+    const seven = make(7);
+    assert.equal(seven.isNull, false);
+    assert.equal(seven.toJS(), 7);
+    seven.drop();
+
+    const vec = rf.eval(`(as '${name} [1 0Nl -3])`);
+    assert.deepEqual(vec.toJS(), [1, null, -3]);
+    assert.equal(vec.at(1), null);
+    assert.equal(vec.at(1, true), sentinel, 'raw access keeps the sentinel');
+    vec.drop();
+
+    const table = rf.eval(`(table [a] (list (as '${name} [1 0Nl])))`);
+    assert.deepEqual(table.toRows(), [{ a: 1 }, { a: null }]);
+    table.drop();
+  });
+}
+check('control: DATE / TIME vectors are not null-mapped', () => {
+  // Same Int32Array layout as I32, deliberately left raw for now.
+  const dates = rf.eval("(as 'DATE [1 0Nl])");
+  assert.deepEqual(dates.toJS(), [1, -(2 ** 31)]);
+  dates.drop();
+});
+
 // --- controls: unaffected paths
 check('control: i64 atoms in [0, 2^31) round-trip', () => {
   assert.equal(Number(evalJS('12345')), 12345);

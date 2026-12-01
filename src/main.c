@@ -52,6 +52,9 @@ extern const char*  ray_type_name(int8_t type);
 
 extern ray_t*  ray_read_csv(const char* path);
 
+/* table/dict.h: index of key_atom in the dict's keys, or -1 if missing. */
+extern int64_t ray_dict_find_idx(ray_t* d, ray_t* key_atom);
+
 /* ============================================================================
  * IPC stubs
  *
@@ -855,6 +858,23 @@ EMSCRIPTEN_KEEPALIVE ray_t* dict_get(ray_t* d, ray_t* key) {
   if (!d || ray_type(d) != RAY_DICT || !key) return RAY_NULL_OBJ;
   ray_t* v = ray_dict_get(d, key);
   return v ? v : RAY_NULL_OBJ;
+}
+
+/* Key membership.  dict_get cannot answer this: a missing key and a stored
+ * null both come back as a null.  Returns int32_t because an int64_t return
+ * is legalized under WASM_BIGINT=0 and JS would see only the low word. */
+EMSCRIPTEN_KEEPALIVE int32_t dict_has(ray_t* d, ray_t* key) {
+  if (!d || ray_type(d) != RAY_DICT || !key) return 0;
+  return ray_dict_find_idx(d, key) >= 0;
+}
+
+/* Type code of the keys vector, so the SDK can box a plain JS key as the
+ * atom type the lookup needs (it compares atom type to key type exactly).
+ * Returns the NULL type code when d is not a dict. */
+EMSCRIPTEN_KEEPALIVE int32_t dict_key_type(ray_t* d) {
+  if (!d || ray_type(d) != RAY_DICT) return ray_type(RAY_NULL_OBJ);
+  ray_t* k = ray_dict_keys(d);  /* borrowed */
+  return k ? ray_type(k) : ray_type(RAY_NULL_OBJ);
 }
 
 /* ============================================================================

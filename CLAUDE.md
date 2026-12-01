@@ -202,6 +202,8 @@ console.log(table.toRows());
 
 ### Container Operations
 - `dict_keys`, `dict_vals`, `dict_get`
+- `dict_has(dict, key)` - key membership (1/0), independent of the stored value
+- `dict_key_type(dict)` - type code of the keys vector
 - `table_keys`, `table_vals`, `table_col`, `table_row`, `table_count`
 
 ### Query Operations

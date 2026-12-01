@@ -237,6 +237,8 @@ EXPORTED_FUNCTIONS = [ \
 	'_dict_keys', \
 	'_dict_vals', \
 	'_dict_get', \
+	'_dict_has', \
+	'_dict_key_type', \
 	'_init_table', \
 	'_table_keys', \
 	'_table_vals', \

@@ -105,6 +105,55 @@ check('timestamp input is validated', () => {
   assert.throws(() => rf.timestamp(new Date(NaN)), RangeError);
   assert.throws(() => rf.timestamp(1n << 63n), RangeError);
 });
+check('a Date outside the signed 64-bit nanosecond range is rejected, not wrapped', () => {
+  // Last and first whole milliseconds whose nanosecond count fits in int64.
+  const maxMs = Date.UTC(2000, 0, 1) + 9223372036854;
+  const minMs = Date.UTC(2000, 0, 1) - 9223372036854;
+  engineHolds(rf.timestamp(new Date(maxMs)), '2292.04.10D23:47:16.854000000', 'timestamp');
+  // The engine's own literal reader refuses 1707.09.22D00:12:43.146, the
+  // minimum's spelling, as out of range; cast the nanosecond count instead.
+  engineHolds(rf.timestamp(new Date(minMs)), "(as 'TIMESTAMP -9223372036854000000)", 'timestamp');
+  const top = rf.timestamp(new Date(maxMs));
+  assert.equal(top.value, 9223372036854000000n);
+  assert.equal(top.toJS().getTime(), maxMs);
+  top.drop();
+  const bottom = rf.timestamp(new Date(minMs));
+  assert.equal(bottom.value, -9223372036854000000n);
+  assert.equal(bottom.toJS().getTime(), minMs);
+  bottom.drop();
+
+  const EPOCH = Date.UTC(2000, 0, 1);
+  const outside = [maxMs + 1, minMs - 1, 8.64e15, -8.64e15,
+    Date.UTC(2500, 0, 1),   // wrapped to 1915-06-14 before the check
+    Date.UTC(1500, 0, 1)];  // wrapped to 2084
+  const ok = new Date(maxMs);
+  let allocations = 0;
+  const initVector = rf._initVector;
+  const temporal = [Types.TIMESTAMP, Types.DATE, Types.TIME];
+  rf._initVector = (type, n) => { if (temporal.includes(type)) allocations++; return initVector(type, n); };
+  try {
+    for (const ms of outside) {
+      const date = new Date(ms);
+      assert.throws(() => rf.timestamp(date), RangeError, `atom ${ms}`);
+      // Control: the same instant as a bigint was always refused.
+      assert.throws(() => rf.timestamp(BigInt(ms - EPOCH) * 1000000n), RangeError, `bigint ${ms}`);
+      // Rejected before anything is allocated, wherever the bad Date sits.
+      assert.throws(() => rf.vector(Types.TIMESTAMP, [ok, date]), RangeError, `typed vector ${ms}`);
+      assert.throws(() => rf.table({ t: [ok, date] }), RangeError, `table column ${ms}`);
+      assert.throws(() => rf.list([date]), RangeError, `list ${ms}`);
+    }
+    assert.throws(() => rf.vector(Types.DATE, [ok, new Date(NaN)]), RangeError);
+    assert.throws(() => rf.vector(Types.TIME, [ok, new Date(NaN)]), RangeError);
+    assert.equal(allocations, 0, 'a refused Date vector was never allocated');
+  } finally {
+    rf._initVector = initVector;
+  }
+
+  // The boundaries themselves still build as vector cells.
+  const edges = rf.vector(Types.TIMESTAMP, [new Date(minMs), new Date(maxMs)]);
+  assert.deepEqual(Array.from(edges.typedArray), [-9223372036854000000n, 9223372036854000000n]);
+  edges.drop();
+});
 check('the engine agrees with a UTC-offset string', () => {
   assert.equal(evalJS(`(as 'TIMESTAMP "2026-07-01T15:34:56.789+03:00")`).getTime(), summer.getTime());
 });

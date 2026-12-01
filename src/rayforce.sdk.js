@@ -132,7 +132,17 @@ function instantMs(date) {
 }
 const dateToDays = date => Math.floor((instantMs(date) - EPOCH_MS) / DAY_MS);
 const dateToDayMs = date => ((instantMs(date) % DAY_MS) + DAY_MS) % DAY_MS;
-const dateToNs = date => BigInt(instantMs(date) - EPOCH_MS) * 1000000n;
+// A JS Date spans +/-8.64e15 ms, about a thousand times the signed 64-bit
+// nanosecond range (1707-09-22 .. 2292-04-10), so the product is checked: both
+// the lo/hi atom bridge and a BigInt64Array store would wrap it silently.
+function dateToNs(date) {
+  const ns = BigInt(instantMs(date) - EPOCH_MS) * 1000000n;
+  if (ns < -(1n << 63n) || ns > (1n << 63n) - 1n) throw new RangeError('Date outside the TIMESTAMP range');
+  return ns;
+}
+const DATE_CONVERTERS = {
+  [Types.TIMESTAMP]: dateToNs, [Types.DATE]: dateToDays, [Types.TIME]: dateToDayMs,
+};
 function timestampBits(value) {
   if (value === null) return I64_NULL;
   if (value instanceof Date) return dateToNs(value);
@@ -538,7 +548,13 @@ class RayforceSDK {
    */
   vector(type, lengthOrData) {
     if (Array.isArray(lengthOrData)) {
-      const arr = type === Types.TIMESPAN ? lengthOrData.map(timespanBits) : lengthOrData;
+      // Convert before allocating: a rejected input (an out-of-range or
+      // invalid Date, a bad TIMESPAN) must not strand a half-filled vector.
+      const fromDate = DATE_CONVERTERS[type];
+      const arr = type === Types.TIMESPAN ? lengthOrData.map(timespanBits)
+        : fromDate && lengthOrData.some(v => v instanceof Date)
+          ? lengthOrData.map(v => (v instanceof Date ? fromDate(v) : v))
+          : lengthOrData;
       // v2 vectors are growable; init_vector takes a capacity hint, then
       // each push appends.  For typed numeric vectors we still allocate
       // up-front and write through the typed-array view for speed.
@@ -549,12 +565,6 @@ class RayforceSDK {
         if (type === Types.TIMESPAN) {
           view[i] = arr[i];
           hasTimespanNull ||= arr[i] === TIMESPAN_NULL;
-        } else if (arr[i] instanceof Date && type === Types.TIMESTAMP) {
-          view[i] = dateToNs(arr[i]);
-        } else if (arr[i] instanceof Date && type === Types.DATE) {
-          view[i] = dateToDays(arr[i]);
-        } else if (arr[i] instanceof Date && type === Types.TIME) {
-          view[i] = dateToDayMs(arr[i]);
         } else if (type === Types.I64 || type === Types.TIMESTAMP || type === Types.SYM) {
           view[i] = BigInt(type === Types.SYM ? this._internSymbol(arr[i], this._wasm.lengthBytesUTF8(arr[i])) : arr[i]);
         } else {
@@ -658,7 +668,8 @@ class RayforceSDK {
     } else if (typeof first === 'string') {
       type = Types.SYM;
     } else if (first instanceof Date) {
-      type = Types.TIMESTAMP;
+      // vector() validates every Date before it allocates.
+      return this.vector(Types.TIMESTAMP, arr);
     } else {
       // Default to list for mixed types (List.set owns the conversions)
       return this.list(arr);
@@ -670,12 +681,8 @@ class RayforceSDK {
     for (let i = 0; i < arr.length; i++) {
       if (type === Types.SYM) {
         view[i] = BigInt(this._internSymbol(arr[i], this._wasm.lengthBytesUTF8(arr[i])));
-      } else if (type === Types.I64 || type === Types.TIMESTAMP) {
-        if (arr[i] instanceof Date) {
-          view[i] = dateToNs(arr[i]);
-        } else {
-          view[i] = BigInt(arr[i]);
-        }
+      } else if (type === Types.I64) {
+        view[i] = BigInt(arr[i]);
       } else if (type === Types.B8) {
         view[i] = arr[i] ? 1 : 0;
       } else {

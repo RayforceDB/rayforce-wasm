@@ -8,8 +8,8 @@
 //
 // A constructor error and a getter error can cancel in a JS round trip
 // (rf.i64(-1).toJS() was -1 while the engine held 4294967295), so every
-// constructor case checks the engine's own text of the value, and every
-// getter case reads a value the engine parsed itself.
+// constructor case binds the value and compares it inside the engine
+// (engineHolds), and every getter case reads a value the engine parsed itself.
 // Cases marked "control" passed before the fix.
 
 import assert from 'node:assert/strict';
@@ -24,17 +24,44 @@ function check(name, fn) {
 const evalJS = src => { const r = rf.eval(src); try { return r.toJS(); } finally { r.drop(); } };
 const fmt = obj => { try { return rf.format(obj); } finally { obj.drop(); } };
 
+// Engine-side oracle.  Bind the value to a global and compare it inside the
+// engine, so the check depends on neither the SDK's readers nor the engine's
+// display format.  `literal` is Rayfall source for the expected value.
+function inEngine(obj, expr) {
+  rf.set('__probe', obj);
+  try { return evalJS(expr); } finally { rf.unset('__probe'); }
+}
+function engineHolds(obj, literal, type, { keep = false, count } = {}) {
+  try {
+    assert.strictEqual(inEngine(obj, '(type __probe)'), type, `engine type of ${literal}`);
+    if (count !== undefined) assert.equal(inEngine(obj, '(count __probe)'), count, `engine count of ${literal}`);
+    const eq = inEngine(obj, `(== __probe ${literal})`);
+    const same = Array.isArray(eq) ? eq.length > 0 && eq.every(Boolean) : eq === true;
+    assert.ok(same, `engine does not hold ${literal}`);
+  } finally {
+    if (!keep) obj.drop();
+  }
+}
+function engineHoldsNull(obj, type, { keep = false } = {}) {
+  try {
+    assert.strictEqual(inEngine(obj, '(type __probe)'), type);
+    assert.strictEqual(inEngine(obj, '(nil? __probe)'), true, `engine does not hold a null ${type}`);
+  } finally {
+    if (!keep) obj.drop();
+  }
+}
+
 // --- parameters: init_i64 / init_timestamp take int64_t, cwrapped as one 'number'
 check('rf.i64(2**32 + 5) keeps the high word', () => {
-  assert.equal(fmt(rf.i64(2 ** 32 + 5)), '4294967301');
+  engineHolds(rf.i64(2 ** 32 + 5), '4294967301', 'i64');
 });
 check('rf.i64(2**31) does not go negative', () => {
-  assert.equal(fmt(rf.i64(2 ** 31)), '2147483648');
+  engineHolds(rf.i64(2 ** 31), '2147483648', 'i64');
 });
 check('rf.i64(-1) is -1 inside the engine', () => {
   // The high word arrives as 0, so the engine holds 4294967295.  JS reads the
   // low word back as a signed i32 and sees -1, which hides the damage.
-  assert.equal(fmt(rf.i64(-1)), '-1');
+  engineHolds(rf.i64(-1), '-1', 'i64');
   assert.equal(evalJS('(+ 0 (- 0 1))'), -1);
 });
 
@@ -49,14 +76,14 @@ check('an i64 atom >= 2^32 reads back intact', () => {
 check('bigint input and output are exact past 2^53', () => {
   const big = rf.i64(9007199254740993n);
   assert.strictEqual(big.value, 9007199254740993n);
-  assert.equal(fmt(big), '9007199254740993');                  // constructor, engine oracle
+  engineHolds(big, '9007199254740993', 'i64');                 // constructor, engine oracle
   assert.strictEqual(evalJS('9007199254740993'), 9007199254740993n);  // getter, engine-parsed
 });
 check('the extremes of the signed range round-trip', () => {
   // Constructor direction: the engine's text of what JS built.
-  assert.equal(fmt(rf.i64((1n << 63n) - 1n)), '9223372036854775807');
-  assert.equal(fmt(rf.i64(-(1n << 63n) + 1n)), '-9223372036854775807');
-  assert.equal(fmt(rf.i64(-3000000000)), '-3000000000');
+  engineHolds(rf.i64((1n << 63n) - 1n), '9223372036854775807', 'i64');
+  engineHolds(rf.i64(-(1n << 63n) + 1n), '-9223372036854775807', 'i64');
+  engineHolds(rf.i64(-3000000000), '-3000000000', 'i64');
   // Getter direction: what JS reads of a value the engine parsed.
   assert.strictEqual(evalJS('9223372036854775807'), (1n << 63n) - 1n);
   assert.strictEqual(evalJS('-9223372036854775807'), -(1n << 63n) + 1n);
@@ -66,7 +93,7 @@ check('values in the safe range stay plain numbers', () => {
   for (const n of [0, 1, -1, 2 ** 31, -(2 ** 31) - 1, 2 ** 32 + 5, Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER]) {
     const atom = rf.i64(n);
     assert.strictEqual(atom.value, n);
-    assert.equal(rf.format(atom), String(n));
+    engineHolds(atom, String(n), 'i64', { keep: true });
     atom.drop();
   }
 });
@@ -78,16 +105,17 @@ check('out-of-range and non-finite input is rejected', () => {
 });
 check('large integers survive list / dict / global conversion', () => {
   const list = rf.list([2 ** 40, -(2 ** 40), 7]);
-  assert.equal(rf.format(list), '(1099511627776 -1099511627776 7)');
+  engineHolds(list, '(list 1099511627776 -1099511627776 7)', 'LIST', { keep: true, count: 3 });
   assert.deepEqual(list.toJS(), [2 ** 40, -(2 ** 40), 7]);
   list.drop();
   const dict = rf.dict({ a: 2 ** 40, b: -5 });
-  assert.equal(rf.format(dict), '{a:1099511627776 b:-5}');
+  assert.strictEqual(inEngine(dict, "(== (at __probe 'a) 1099511627776)"), true);
+  assert.strictEqual(inEngine(dict, "(== (at __probe 'b) -5)"), true);
   assert.deepEqual(dict.toJS(), { a: 2 ** 40, b: -5 });
   dict.drop();
   assert.deepEqual(evalJS('(list 1099511627776 -1099511627776)'), [2 ** 40, -(2 ** 40)]);
   rf.set('__i64_probe', -(2 ** 40));
-  try { assert.equal(fmt(rf.eval('(+ __i64_probe 1)')), '-1099511627775'); }
+  try { assert.strictEqual(evalJS('(== (+ __i64_probe 1) -1099511627775)'), true); }
   finally { rf.unset('__i64_probe'); }
 });
 
@@ -104,7 +132,7 @@ check('a null I64 atom reads as null', () => {
 });
 check('rf.i64(null) builds the null atom', () => {
   const atom = rf.i64(null);
-  assert.equal(rf.format(atom), '0Nl');
+  engineHoldsNull(atom, 'i64', { keep: true });
   assert.equal(atom.toJS(), null);
   atom.drop();
 });
@@ -136,7 +164,7 @@ for (const [name, lit, make, sentinel] of [
     atom.drop();
 
     const built = make(null);
-    assert.equal(rf.format(built), lit);
+    engineHoldsNull(built, name.toLowerCase(), { keep: true });
     built.drop();
     const seven = make(7);
     assert.equal(seven.isNull, false);
@@ -155,9 +183,21 @@ for (const [name, lit, make, sentinel] of [
   });
 }
 // --- controls: unaffected paths
+check('the engine oracle rejects a wrong value, a wrong type and the old bug', () => {
+  // Keeps the oracle honest: it must fail when the engine holds something else.
+  assert.throws(() => engineHolds(rf.i64(5), '6', 'i64'), /does not hold/);
+  assert.throws(() => engineHolds(rf.i32(5), '5', 'i64'), /engine type/);
+  assert.throws(() => engineHoldsNull(rf.i64(0), 'i64'), /null/);
+  // The legacy one-'number' export still drops the high word, which is what
+  // rf.i64(-1) used to do: JS reads -1 back, the engine holds 4294967295.
+  const legacy = rf._wrapPtr(rf._initI64(-1));
+  assert.strictEqual(legacy.value, 4294967295);
+  assert.throws(() => engineHolds(legacy, '-1', 'i64', { keep: true }), /does not hold/);
+  engineHolds(legacy, '4294967295', 'i64');
+});
 check('control: i64 atoms in [0, 2^31) round-trip', () => {
   assert.equal(Number(evalJS('12345')), 12345);
-  assert.equal(fmt(rf.i64(12345)), '12345');
+  engineHolds(rf.i64(12345), '12345', 'i64');
 });
 check('control: the engine formats a large i64 it parsed itself', () => {
   assert.equal(fmt(rf.eval('1099511627776')), '1099511627776');

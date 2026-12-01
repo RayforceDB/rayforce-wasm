@@ -5,6 +5,11 @@
 //
 // The temporal scalars use the same bridges and are covered, with the
 // timezone rules, in test-temporal.mjs.
+//
+// A constructor error and a getter error can cancel in a JS round trip
+// (rf.i64(-1).toJS() was -1 while the engine held 4294967295), so every
+// constructor case checks the engine's own text of the value, and every
+// getter case reads a value the engine parsed itself.
 // Cases marked "control" passed before the fix.
 
 import assert from 'node:assert/strict';
@@ -43,18 +48,19 @@ check('an i64 atom >= 2^32 reads back intact', () => {
 
 check('bigint input and output are exact past 2^53', () => {
   const big = rf.i64(9007199254740993n);
-  assert.equal(big.value, 9007199254740993n);
-  assert.equal(fmt(big), '9007199254740993');
-  assert.equal(evalJS('9007199254740993'), 9007199254740993n);
+  assert.strictEqual(big.value, 9007199254740993n);
+  assert.equal(fmt(big), '9007199254740993');                  // constructor, engine oracle
+  assert.strictEqual(evalJS('9007199254740993'), 9007199254740993n);  // getter, engine-parsed
 });
 check('the extremes of the signed range round-trip', () => {
-  const max = rf.i64((1n << 63n) - 1n);
-  assert.equal(max.value, (1n << 63n) - 1n);
-  max.drop();
-  const min = rf.i64(-(1n << 63n) + 1n);
-  assert.equal(min.value, -(1n << 63n) + 1n);
-  min.drop();
-  assert.equal(evalJS('-3000000000'), -3000000000);
+  // Constructor direction: the engine's text of what JS built.
+  assert.equal(fmt(rf.i64((1n << 63n) - 1n)), '9223372036854775807');
+  assert.equal(fmt(rf.i64(-(1n << 63n) + 1n)), '-9223372036854775807');
+  assert.equal(fmt(rf.i64(-3000000000)), '-3000000000');
+  // Getter direction: what JS reads of a value the engine parsed.
+  assert.strictEqual(evalJS('9223372036854775807'), (1n << 63n) - 1n);
+  assert.strictEqual(evalJS('-9223372036854775807'), -(1n << 63n) + 1n);
+  assert.strictEqual(evalJS('-3000000000'), -3000000000);
 });
 check('values in the safe range stay plain numbers', () => {
   for (const n of [0, 1, -1, 2 ** 31, -(2 ** 31) - 1, 2 ** 32 + 5, Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER]) {
@@ -72,13 +78,16 @@ check('out-of-range and non-finite input is rejected', () => {
 });
 check('large integers survive list / dict / global conversion', () => {
   const list = rf.list([2 ** 40, -(2 ** 40), 7]);
+  assert.equal(rf.format(list), '(1099511627776 -1099511627776 7)');
   assert.deepEqual(list.toJS(), [2 ** 40, -(2 ** 40), 7]);
   list.drop();
   const dict = rf.dict({ a: 2 ** 40, b: -5 });
+  assert.equal(rf.format(dict), '{a:1099511627776 b:-5}');
   assert.deepEqual(dict.toJS(), { a: 2 ** 40, b: -5 });
   dict.drop();
+  assert.deepEqual(evalJS('(list 1099511627776 -1099511627776)'), [2 ** 40, -(2 ** 40)]);
   rf.set('__i64_probe', -(2 ** 40));
-  try { assert.equal(evalJS('(+ __i64_probe 1)'), -(2 ** 40) + 1); }
+  try { assert.equal(fmt(rf.eval('(+ __i64_probe 1)')), '-1099511627775'); }
   finally { rf.unset('__i64_probe'); }
 });
 

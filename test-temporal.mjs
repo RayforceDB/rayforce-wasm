@@ -53,6 +53,8 @@ check('a timestamp atom decodes to the same instant', () => {
   assert.equal(evalJS('1999.12.31D23:59:59.999000000').getTime(), before.getTime());
   assert.equal(evalJS('2000.01.01D00:00:00.000000000').getTime(), Date.UTC(2000, 0, 1));
 });
+// A JS-only round trip: it cannot catch errors that cancel, which is why the
+// two cases above pin each direction against the engine's own text.
 check('Date -> timestamp -> Date round-trips', () => {
   for (const d of [summer, winter, before, new Date(0), new Date(Date.UTC(2100, 5, 1))]) {
     const atom = rf.timestamp(d);

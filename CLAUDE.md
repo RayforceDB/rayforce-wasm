@@ -18,8 +18,10 @@ source emsdk_env.sh
 # Full build from GitHub
 make app
 
-# Development build from local ../rayforce sources
+# Rebuild configured sources (default src/rayforce-repo), without fetching
 make dev
+# Explicit local core override:
+# make dev RAYFORCE_SRC_DIR=/absolute/path/to/rayforce
 
 # Build optimized WASM with SDK (ES6 module)
 make wasm
@@ -223,8 +225,10 @@ console.log(table.toRows());
 
 ## Development Workflow
 
-1. Make changes in `../rayforce/` (main RayforceDB repo)
-2. Run `make dev` to sync and build
+1. Use the fetched `src/rayforce-repo`, or explicitly select a compatible local
+   checkout with `RAYFORCE_SRC_DIR=/absolute/path/to/rayforce`.
+2. Run `make dev` to rebuild those sources; it does not fetch or sync them.
+   Use separate build directories when changing source pins or compiler flags.
 3. Test with `make serve` and open browser to examples/
 4. For production: `make app` builds from fresh GitHub clone
 

@@ -281,13 +281,18 @@ class RayforceSDK {
   // Type Wrapping
   // ==========================================================================
 
+  // Error text is transient: snapshot it before disposing the owned error.
+  _errorText(ptr) {
+    return this._getErrorMessage(ptr) || this._getErrorCode(ptr) || "unknown engine error";
+  }
+
   // Fresh constructor results only, never borrowed inputs/passthrough errors.
   _constructorPtr(ptr, operation) {
     if (!ptr) throw new Error(`${operation}: engine allocation failed`);
     const type = this._getObjType(ptr);
     if (type === Types.ERR) {
       let message;
-      try { message = this._getErrorMessage(ptr); }
+      try { message = this._errorText(ptr); }
       finally { this._disposeOwnedError(ptr); }
       throw new Error(`${operation}: ${message}`);
     }
@@ -694,7 +699,7 @@ class RayforceSDK {
         // Snapshot before disposing only a newly allocated failure result.
         let message;
         try {
-          message = this._getErrorMessage(ptr);
+          message = this._errorText(ptr);
         } finally {
           if (ptr !== val._ptr && ptr !== sym._ptr) this._disposeOwnedError(ptr);
         }
@@ -720,7 +725,7 @@ class RayforceSDK {
       if (ptr && this._isObjError(ptr)) {
         let message;
         try {
-          message = this._getErrorMessage(ptr);
+          message = this._errorText(ptr);
         } finally {
           if (ptr !== sym._ptr) this._disposeOwnedError(ptr);
         }

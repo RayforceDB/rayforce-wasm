@@ -11,8 +11,10 @@
 RAYFORCE_GITHUB = https://github.com/RayforceDB/rayforce.git
 # Pin production builds to a released engine tag. The upstream repository's
 # default branch is `dev`, so cloning without a ref can package unreleased code.
-RAYFORCE_REF ?= v3.5.0
-RAYFORCE_COMMIT ?= 61a56d835f6c0d0b1ffe4dc82e33537b184de9da
+RELEASED_CORE_VERSION := 3.5.0
+RELEASED_CORE_COMMIT := 61a56d835f6c0d0b1ffe4dc82e33537b184de9da
+RAYFORCE_REF ?= v$(RELEASED_CORE_VERSION)
+RAYFORCE_COMMIT ?= $(RELEASED_CORE_COMMIT)
 EXEC_DIR = $(shell pwd)
 BUILD_DIR = $(EXEC_DIR)/build
 DIST_DIR = $(EXEC_DIR)/dist
@@ -37,9 +39,16 @@ EMSCRIPTEN_VERSION ?= 6.0.6
 
 # Rayforce version/build metadata comes from the engine checkout, not this
 # wrapper repository.
-RAYFORCE_VERSION ?= $(shell git -C $(RAYFORCE_SRC_DIR) describe --tags --match 'v[0-9]*.[0-9]*.[0-9]*' --abbrev=0 2>/dev/null | sed 's/^v//')
+RAYFORCE_SOURCE_COMMIT := $(shell git -C $(RAYFORCE_SRC_DIR) rev-parse HEAD 2>/dev/null)
+RAYFORCE_VERSION ?= $(shell git -C $(RAYFORCE_SRC_DIR) describe --tags --exact-match --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null | sed 's/^v//')
 ifeq ($(strip $(RAYFORCE_VERSION)),)
-  RAYFORCE_VERSION := $(patsubst v%,%,$(RAYFORCE_REF))
+  # A shallow fetch may not install a local tag. Recognize only the known
+  # released source SHA; never turn an arbitrary REF label into engine metadata.
+  ifeq ($(RAYFORCE_SOURCE_COMMIT),$(RELEASED_CORE_COMMIT))
+    RAYFORCE_VERSION := $(RELEASED_CORE_VERSION)
+  else
+    RAYFORCE_VERSION := 0.0.0
+  endif
 endif
 # Keep numeric C macros valid when an explicitly selected preview has a suffix.
 VERSION_NUMERIC := $(firstword $(subst -, ,$(RAYFORCE_VERSION)))
@@ -303,17 +312,9 @@ default: wasm
 # Pull rayforce sources from GitHub
 # Clone rayforce repo (for CI or fresh setup)
 pull:
-	@echo "⬇️  Fetching rayforce $(RAYFORCE_REF), exact commit $(RAYFORCE_COMMIT)..."
-	@test ! -f $(SRC_DIR)/rayforce-repo/.git || (echo "❌ refusing to replace a linked core worktree"; exit 1)
-	@rm -rf $(SRC_DIR)/rayforce-repo
-	@git init -q $(SRC_DIR)/rayforce-repo
-	@git -C $(SRC_DIR)/rayforce-repo remote add origin $(RAYFORCE_GITHUB)
-	@git -C $(SRC_DIR)/rayforce-repo fetch --depth 1 origin $(RAYFORCE_COMMIT)
-	@git -C $(SRC_DIR)/rayforce-repo checkout -q --detach FETCH_HEAD
-	@test "$$(git -C $(SRC_DIR)/rayforce-repo rev-parse HEAD)" = "$(RAYFORCE_COMMIT)" || (echo "❌ core checkout does not match RAYFORCE_COMMIT"; exit 1)
-	@git -C $(SRC_DIR)/rayforce-repo apply $(RAYFORCE_PATCH)
-	@echo "✅ Rayforce cloned to $(SRC_DIR)/rayforce-repo"
-	@echo "   Build with: RAYFORCE_SRC_DIR=$(SRC_DIR)/rayforce-repo make wasm"
+	@echo "⬇️  Fetching rayforce $(RAYFORCE_REF), verifying $(RAYFORCE_COMMIT)..."
+	@sh scripts/fetch-core.sh "$(SRC_DIR)/rayforce-repo" "$(RAYFORCE_GITHUB)" "$(RAYFORCE_REF)" "$(RAYFORCE_COMMIT)" "$(RAYFORCE_PATCH)"
+	@echo "✅ Verified and patched core at $(SRC_DIR)/rayforce-repo"
 
 # ============================================================================
 # Build Rules
@@ -405,7 +406,8 @@ app: check-emcc pull
 	RAYFORCE_SRC_DIR=$(SRC_DIR)/rayforce-repo $(MAKE) wasm
 	@echo "🎉 Full build from GitHub complete!"
 
-# Build from local rayforce (default: ../rayforce)
+# Rebuild configured sources without fetching (default: src/rayforce-repo).
+# External sources require RAYFORCE_SRC_DIR=/path/to/rayforce explicitly.
 dev: wasm
 	@echo "🎉 Development build complete!"
 
@@ -420,12 +422,7 @@ serve:
 
 # Run tests
 test:
-	@echo "🧪 Running WASM tests..."
-	@if [ -f "tests/run_tests.js" ]; then \
-		node tests/run_tests.js; \
-	else \
-		echo "No tests configured yet"; \
-	fi
+	npm test
 
 # ============================================================================
 # Clean Targets
@@ -461,7 +458,7 @@ help:
 	@echo ""
 	@echo "High-level Commands:"
 	@echo "  make app           - Full build from GitHub (pull + wasm)"
-	@echo "  make dev           - Development build from local sources"
+	@echo "  make dev           - Rebuild configured sources, no fetch or sync"
 	@echo ""
 	@echo "Utility:"
 	@echo "  make serve         - Start HTTP server for testing"

@@ -85,6 +85,38 @@ check('large integers survive list / dict / global conversion', () => {
   finally { rf.unset('__i64_probe'); }
 });
 
+// --- nulls: 0Nl is INT64_MIN in the engine and null in JS
+check('a null I64 atom reads as null', () => {
+  const atom = rf.eval('0Nl');
+  assert.equal(atom.isNull, true);
+  assert.equal(atom.toJS(), null);
+  assert.equal(atom.value, -(1n << 63n), 'value keeps the raw sentinel');
+  atom.drop();
+  const one = rf.i64(1);
+  assert.equal(one.isNull, false);
+  one.drop();
+});
+check('rf.i64(null) builds the null atom', () => {
+  const atom = rf.i64(null);
+  assert.equal(rf.format(atom), '0Nl');
+  assert.equal(atom.toJS(), null);
+  atom.drop();
+});
+check('null cells in an I64 vector read as null', () => {
+  const vec = rf.eval('[1 0Nl 3]');
+  assert.deepEqual(vec.toJS(), [1, null, 3]);
+  assert.equal(vec.at(1), null);
+  assert.equal(vec.at(1, true), -(1n << 63n), 'raw access keeps the sentinel');
+  vec.drop();
+  const table = rf.eval('(table [a] (list [1 0Nl]))');
+  assert.deepEqual(table.toRows(), [{ a: 1 }, { a: null }]);
+  assert.deepEqual(table.toJS(), { a: [1, null] });
+  table.drop();
+  const list = rf.eval('(list 1 0Nl)');
+  assert.deepEqual(list.toJS(), [1, null]);
+  list.drop();
+});
+
 // --- controls: unaffected paths
 check('control: i64 atoms in [0, 2^31) round-trip', () => {
   assert.equal(Number(evalJS('12345')), 12345);

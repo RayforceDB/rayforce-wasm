@@ -109,6 +109,7 @@ function setOwn(obj, key, value) {
 // ============================================================================
 
 const TIMESPAN_NULL = -(1n << 63n);
+const I64_NULL = -(1n << 63n);  // the engine's 0Nl sentinel (INT64_MIN)
 function timespanBits(value) {
   if (value === null) return TIMESPAN_NULL;
   if (typeof value !== 'bigint' && (typeof value !== 'number' || !Number.isSafeInteger(value))) {
@@ -410,14 +411,16 @@ class RayforceSDK {
 
   /**
    * Create a 64-bit integer.  Pass a bigint for values beyond 2^53; a
-   * fractional number is truncated toward zero.
-   * @param {number|bigint} value
+   * fractional number is truncated toward zero.  `null` makes the null
+   * atom (0Nl).
+   * @param {number|bigint|null} value
    * @returns {I64}
    */
   i64(value) {
     // The value crosses as explicit (lo, hi) words: a bare int64_t parameter
     // is legalized into two i32s and a one-'number' cwrap drops the high one.
-    const v = typeof value === 'bigint' ? value : BigInt(Math.trunc(Number(value)));
+    const v = value === null ? I64_NULL
+      : typeof value === 'bigint' ? value : BigInt(Math.trunc(Number(value)));
     if (v < -(1n << 63n) || v > (1n << 63n) - 1n) throw new RangeError('I64 outside signed 64-bit range');
     return new I64(this, this._constructorPtr(
       this._initI64Parts(Number(v & 0xffffffffn), Number(BigInt.asIntN(32, v >> 32n))), 'i64()'));
@@ -983,16 +986,26 @@ class I32 extends RayObject {
 class I64 extends RayObject {
   static typeCode = -Types.I64;
   
-  /** Exact value: a number when it is a safe integer, otherwise a bigint. */
-  get value() {
-    const v = (BigInt(this._sdk._readI64Hi(this._ptr)) << 32n) |
+  _bits() {
+    return (BigInt(this._sdk._readI64Hi(this._ptr)) << 32n) |
       BigInt(this._sdk._readI64Lo(this._ptr) >>> 0);
+  }
+
+  /**
+   * Exact raw value: a number when it is a safe integer, otherwise a bigint.
+   * The null atom (0Nl) shows its INT64_MIN sentinel here; use isNull or
+   * toJS() to see it as null.
+   */
+  get value() {
+    const v = this._bits();
     const n = Number(v);
     return Number.isSafeInteger(n) ? n : v;
   }
+
+  get isNull() { return this._bits() === I64_NULL; }
   
   toJS() {
-    return this.value;
+    return this.isNull ? null : this.value;
   }
 }
 
@@ -1225,6 +1238,8 @@ class Vector extends RayObject {
       return this._sdk._symbolVecGet(this._ptr, idx);
     }
     
+    if (!raw && this._elementType === Types.I64 && val === I64_NULL) return null;
+
     // Convert BigInt to Number if safe
     if (!raw && typeof val === 'bigint') {
       const n = Number(val);
@@ -1273,6 +1288,7 @@ class Vector extends RayObject {
         if (this._elementType === Types.SYM) {
           return this._sdk._symbolVecGet(this._ptr, idx);
         }
+        if (this._elementType === Types.I64 && v === I64_NULL) return null;
         const n = Number(v);
         return Number.isSafeInteger(n) ? n : v;
       });

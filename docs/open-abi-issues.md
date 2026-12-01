@@ -64,6 +64,10 @@ timestamp rows are still wrong; their cases are listed there as skipped.
 - `I64.value` / `toJS()` return a number when the value is a safe integer and
   an exact bigint otherwise, matching `Vector.toJS()`. The typings are now
   `number | bigint`.
+- A null I64 (`0Nl`, INT64_MIN) reads as `null` from `I64.toJS()`,
+  `Vector.at()`, `Vector.toJS()` and table rows; `I64.isNull` is true and
+  `rf.i64(null)` builds it. `I64.value` and `Vector.at(i, true)` keep the raw
+  sentinel. Writing null into an I64 vector from JS is not supported.
 - The legacy `init_i64` / `read_i64` exports are unchanged for raw callers.
 
 ### Still open: temporal scalars

@@ -112,9 +112,11 @@ export declare class I32 extends RayObject {
 }
 
 export declare class I64 extends RayObject {
-  /** A number when it is a safe integer, otherwise an exact bigint. */
+  /** Raw value: a number when it is a safe integer, otherwise an exact bigint. */
   readonly value: number | bigint;
-  toJS(): number | bigint;
+  /** True for the null atom (0Nl). */
+  readonly isNull: boolean;
+  toJS(): number | bigint | null;
 }
 
 export declare class F32 extends RayObject {
@@ -429,7 +431,7 @@ export declare class RayforceSDK {
   i32(value: number): I32;
 
   /** Create a 64-bit integer */
-  i64(value: number | bigint): I64;
+  i64(value: number | bigint | null): I64;
 
   /** Create a 32-bit float */
   f32(value: number): F32;

@@ -290,6 +290,14 @@ EMSCRIPTEN_KEEPALIVE bool is_obj_null(ray_t* obj) {
   return !obj || RAY_IS_NULL(obj);
 }
 
+/* The engine's null value.  A JS null has to cross as this object, not as a
+ * 0 pointer: the glue reads a 0 argument as a failed call (vec_set_idx,
+ * vec_push) and ray_env_set reads it as no value at all.  It is a static,
+ * arena-flagged singleton, so retain/release on it are no-ops. */
+EMSCRIPTEN_KEEPALIVE ray_t* null_obj(void) {
+  return RAY_NULL_OBJ;
+}
+
 EMSCRIPTEN_KEEPALIVE bool is_obj_error(ray_t* obj) {
   return obj && RAY_IS_ERR(obj);
 }

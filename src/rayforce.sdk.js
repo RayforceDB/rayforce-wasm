@@ -261,6 +261,7 @@ class RayforceSDK {
     this._dictGet        = w.cwrap('dict_get',         'number', ['number', 'number']);
     this._dictHas        = w.cwrap('dict_has',         'number', ['number', 'number']);
     this._dictKeyType    = w.cwrap('dict_key_type',    'number', ['number']);
+    this._nullObj        = w.cwrap('null_obj',         'number', []);
 
     // Table
     this._initTable      = w.cwrap('init_table',       'number', ['number', 'number']);
@@ -702,7 +703,10 @@ class RayforceSDK {
    */
   _toRayObject(value) {
     if (value instanceof RayObject) return value;
-    if (value === null || value === undefined) return new RayNull(this, 0);
+    // The engine's own null object, not a 0 pointer: the glue reads a 0
+    // argument as a failed call, so a JS null could not be stored in a list
+    // or dict, and rf.set(name, null) left the name unbound.
+    if (value === null || value === undefined) return new RayNull(this, this._nullObj());
     if (typeof value === 'boolean') return this.b8(value);
     if (typeof value === 'number') {
       return Number.isInteger(value) ? this.i64(value) : this.f64(value);

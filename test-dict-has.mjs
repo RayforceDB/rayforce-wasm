@@ -116,10 +116,8 @@ check('empty dict has no keys', () => withDict('(dict [] (list))', d => {
 // --- a dict built from JS ----------------------------------------------------
 
 check('rf.dict(): ordinary, typed-null, untyped-null and missing keys', () => {
-  // The untyped null comes from the engine: a JS `null` value is not storable
-  // through rf.dict()/rf.list() today (List.set() rejects it).
-  const nulls = { i64: rf.i64(null), date: rf.date(null), span: rf.timespan(null), untyped: rf.eval('null') };
-  const d = rf.dict({ plain: 1, ...nulls });
+  const nulls = { i64: rf.i64(null), date: rf.date(null), span: rf.timespan(null) };
+  const d = rf.dict({ plain: 1, ...nulls, untyped: null });
   try {
     assertPresent(d, 'plain', "'plain");
     for (const [key, cls] of [['i64', 'I64'], ['date', 'RayDate'], ['span', 'RayTimespan']]) {
@@ -148,6 +146,49 @@ check('a table row is a dict of its columns', () => {
   try {
     assert.deepEqual([row.has('id'), row.has('name'), row.has('zz')], [true, true, false]);
   } finally { row.drop(); t.drop(); }
+});
+
+// --- a JS null as a value -----------------------------------------------------
+//
+// null/undefined used to be boxed as a RayNull around pointer 0.  The glue
+// reads a 0 argument as a failed call, so rf.dict({ b: null }) threw
+// "List.set() failed: the engine returned null" and rf.set(name, null) left
+// the name unbound.  They now cross as the engine's own null object.
+
+check('rf.dict({ b: null }) stores an untyped null under a present key', () => {
+  const d = rf.dict({ a: 1, b: null, c: undefined });
+  try {
+    assert.strictEqual(inEngine(d, "(nil? (at __probe 'b))"), true);
+    assert.strictEqual(inEngine(d, "(nil? (at __probe 'c))"), true);
+    assert.strictEqual(inEngine(d, "(nil? (at __probe 'a))"), false);
+    assert.equal(inEngine(d, '(count __probe)'), 3);
+    assert.deepEqual(d.toJS(), { a: 1, b: null, c: null });
+    assertPresent(d, 'b', "'b");
+    assertPresent(d, 'c', "'c");
+  } finally { d.drop(); }
+});
+check('rf.list([1, null]) and List.set()/push() store a null element', () => {
+  const l = rf.list([1, null, 3]);
+  try {
+    l.set(2, null);
+    l.push(undefined);
+    assert.equal(inEngine(l, '(count __probe)'), 4);
+    assert.deepEqual([0, 1, 2, 3].map(i => inEngine(l, `(nil? (at __probe ${i}))`)), [false, true, true, true]);
+    assert.deepEqual(l.toJS(), [1, null, null, null]);
+  } finally { l.drop(); }
+});
+check('rf.set(name, null) binds a null', () => {
+  rf.set('__nullbind', null);
+  try {
+    assert.strictEqual(evalJS('(nil? __nullbind)'), true);
+  } finally { rf.unset('__nullbind'); }
+});
+check('storing JS nulls does not grow the heap', () => {
+  const l = rf.list([1, 2]);
+  try {
+    assertNoGrowth('List.set(null)', () => { l.set(0, null); l.set(1, undefined); });
+    assertNoGrowth('rf.dict({ a: null })', () => rf.dict({ a: null }).drop(), 20_000);
+  } finally { l.drop(); }
 });
 
 // --- vector-valued dicts -----------------------------------------------------

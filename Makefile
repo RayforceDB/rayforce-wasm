@@ -177,6 +177,7 @@ EXPORTED_FUNCTIONS = [ \
 	'_is_obj_atom', \
 	'_is_obj_vector', \
 	'_is_obj_null', \
+	'_null_obj', \
 	'_is_obj_error', \
 	'_get_error_info', \
 	'_get_error_message', \

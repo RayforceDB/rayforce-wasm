@@ -93,6 +93,11 @@ FP_STRICT_store/enc_alp = $(STRICT_FP_CFLAGS)
 FP_STRICT_ops/aggseq = $(STRICT_FP_CFLAGS)
 FP_STRICT_ops/comom = $(STRICT_FP_CFLAGS)
 
+# The core's grouped queries need more than Emscripten's 64 KB default stack.
+# Release builds have no overflow check, so an overrun would silently write
+# into the static data below the stack.
+WASM_STACK_SIZE ?= 1048576
+
 # Debug flags for development
 # -g                 : Debug symbols
 # -O0                : No optimization (for debugging)
@@ -113,6 +118,7 @@ DEBUG_CFLAGS = -fPIC -Wall -std=$(STD) -g -O0 -DDEBUG -DSYS_MALLOC \
 
 WASM_LDFLAGS = \
 	-s ALLOW_MEMORY_GROWTH=1 \
+	-s STACK_SIZE=$(WASM_STACK_SIZE) \
 	-s WASM_BIGINT=0 \
 	-s MODULARIZE=1 \
 	-s EXPORT_ES6=1 \
@@ -126,6 +132,7 @@ WASM_LDFLAGS = \
 
 DEBUG_LDFLAGS = \
 	-s ALLOW_MEMORY_GROWTH=1 \
+	-s STACK_SIZE=$(WASM_STACK_SIZE) \
 	-s WASM_BIGINT=0 \
 	-s MODULARIZE=1 \
 	-s EXPORT_ES6=1 \
@@ -400,6 +407,7 @@ wasm-standalone: check-emcc $(DIST_DIR) $(BUILD_DIR)/lib$(TARGET).a $(WASM_MAIN_
 		-s "EXPORTED_FUNCTIONS=$(EXPORTED_FUNCTIONS)" \
 		-s "EXPORTED_RUNTIME_METHODS=$(EXPORTED_RUNTIME_METHODS)" \
 		-s ALLOW_MEMORY_GROWTH=1 \
+	-s STACK_SIZE=$(WASM_STACK_SIZE) \
 		--preload-file $(BUILD_DIR)/examples@/examples \
 		-L$(BUILD_DIR) -l$(TARGET)
 	@echo "✅ Standalone WASM build complete: $(DIST_DIR)/$(TARGET)-standalone.js"

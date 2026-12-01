@@ -177,6 +177,7 @@ EXPORTED_FUNCTIONS = [ \
 	'_is_obj_atom', \
 	'_is_obj_vector', \
 	'_is_obj_null', \
+	'_null_obj', \
 	'_is_obj_error', \
 	'_get_error_info', \
 	'_get_error_message', \
@@ -237,6 +238,8 @@ EXPORTED_FUNCTIONS = [ \
 	'_dict_keys', \
 	'_dict_vals', \
 	'_dict_get', \
+	'_dict_has', \
+	'_dict_key_type', \
 	'_init_table', \
 	'_table_keys', \
 	'_table_vals', \

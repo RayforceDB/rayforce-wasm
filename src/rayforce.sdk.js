@@ -259,6 +259,9 @@ class RayforceSDK {
     this._dictKeys       = w.cwrap('dict_keys',        'number', ['number']);
     this._dictVals       = w.cwrap('dict_vals',        'number', ['number']);
     this._dictGet        = w.cwrap('dict_get',         'number', ['number', 'number']);
+    this._dictHas        = w.cwrap('dict_has',         'number', ['number', 'number']);
+    this._dictKeyType    = w.cwrap('dict_key_type',    'number', ['number']);
+    this._nullObj        = w.cwrap('null_obj',         'number', []);
 
     // Table
     this._initTable      = w.cwrap('init_table',       'number', ['number', 'number']);
@@ -700,7 +703,10 @@ class RayforceSDK {
    */
   _toRayObject(value) {
     if (value instanceof RayObject) return value;
-    if (value === null || value === undefined) return new RayNull(this, 0);
+    // The engine's own null object, not a 0 pointer: the glue reads a 0
+    // argument as a failed call, so a JS null could not be stored in a list
+    // or dict, and rf.set(name, null) left the name unbound.
+    if (value === null || value === undefined) return new RayNull(this, this._nullObj());
     if (typeof value === 'boolean') return this.b8(value);
     if (typeof value === 'number') {
       return Number.isInteger(value) ? this.i64(value) : this.f64(value);
@@ -1536,34 +1542,96 @@ class Dict extends RayObject {
   }
 
   /**
-   * Get value by key
-   * @param {string|Sym} key
+   * Box a lookup key as the atom the engine compares against the keys
+   * vector.  The engine matches atom type to key type exactly, so a plain JS
+   * value is boxed to suit this dict's keys:
+   *   - a RayObject is used as given (and stays the caller's to drop);
+   *   - a string becomes a symbol, or a string atom for STR keys;
+   *   - an integer number or a bigint becomes an I64 for I64 keys;
+   *   - a number becomes an F64 for F64 keys.
+   * A key boxed this way is only compared, never converted: a RayObject of
+   * another type than the keys, or a string on a dict whose keys are neither
+   * symbols nor strings, is simply not found.  What throws is a plain value
+   * that cannot be boxed for this dict:
+   *   - TypeError for a non-integer number on I64 keys, a bigint on F64
+   *     keys, or a number/bigint on keys that are neither I64 nor F64;
+   *   - TypeError for any other JS value (null, undefined, boolean, object);
+   *   - RangeError for an integer outside the signed 64-bit range on I64 keys.
+   * @returns {{ atom: RayObject, temp: boolean }} temp: we minted it, drop it
+   */
+  _keyAtom(key) {
+    if (key instanceof RayObject) return { atom: key, temp: false };
+    const sdk = this._sdk;
+    const kind = typeof key;
+    if (kind === 'string') {
+      const str = sdk._dictKeyType(this._ptr) === Types.STR;
+      return { atom: str ? sdk.string(key) : sdk.symbol(key), temp: true };
+    }
+    if (kind === 'number' || kind === 'bigint') {
+      const keyType = sdk._dictKeyType(this._ptr);
+      if (keyType === Types.I64) {
+        if (kind === 'number' && !Number.isInteger(key)) {
+          throw new TypeError(`Dict key ${key} is not an integer; this dict has I64 keys`);
+        }
+        return { atom: sdk.i64(key), temp: true };
+      }
+      if (keyType === Types.F64 && kind === 'number') return { atom: sdk.f64(key), temp: true };
+      throw new TypeError(
+        `Cannot use a ${kind} as a key of this dict (key type code ${keyType}); pass a RayObject key`);
+    }
+    throw new TypeError(`Unsupported Dict key: ${key === null ? 'null' : kind}; pass a string, number, bigint or RayObject`);
+  }
+
+  /**
+   * Get value by key.  A missing key gives a RayNull, the same as a key that
+   * stores an untyped null; use has() to tell them apart.
+   * @param {string|number|bigint|RayObject} key - see has() for how a plain
+   *   JS key is matched
    * @returns {RayObject}
+   * @throws {TypeError} for a number or bigint this dict's key type cannot
+   *   take (a non-integer on I64 keys, a bigint on F64 keys, either on keys
+   *   that are neither I64 nor F64), and for a key that is not a string,
+   *   number, bigint or RayObject
+   * @throws {RangeError} for an integer outside the signed 64-bit range on
+   *   I64 keys
    */
   get(key) {
-    const temp = typeof key === 'string';
-    const keyObj = temp ? this._sdk.symbol(key) : key;
+    const { atom, temp } = this._keyAtom(key);
     try {
       // ray_dict_get hands back an owned ref, so the wrapper we return owns
       // it; the key we minted to look it up is a separate handle.
-      const ptr = this._sdk._dictGet(this._ptr, keyObj._ptr);
+      const ptr = this._sdk._dictGet(this._ptr, atom._ptr);
       return this._sdk._wrapPtr(ptr);
     } finally {
-      if (temp) keyObj.drop();
+      if (temp) atom.drop();
     }
   }
 
   /**
-   * Check if key exists
-   * @param {string} key
+   * Check whether a key is in the dict, whatever value is stored under it: a
+   * key holding a null (typed, like 0Nl, or untyped) is still present.
+   *
+   * A string matches a symbol key (or a string key, for STR-keyed dicts).  An
+   * integer number or a bigint matches an I64 key and a number matches an F64
+   * key.  For any other key type pass a RayObject of that type, e.g.
+   * `rf.i32(1)` or `rf.date(d)`.  A key of a different type than the dict's
+   * keys (a string on I64 keys, a RayObject of another type) is not an error:
+   * it is not in the dict, so the answer is false.
+   * @param {string|number|bigint|RayObject} key
    * @returns {boolean}
+   * @throws {TypeError} for a number or bigint this dict's key type cannot
+   *   take (a non-integer on I64 keys, a bigint on F64 keys, either on keys
+   *   that are neither I64 nor F64), and for a key that is not a string,
+   *   number, bigint or RayObject
+   * @throws {RangeError} for an integer outside the signed 64-bit range on
+   *   I64 keys
    */
   has(key) {
-    const value = this.get(key);
+    const { atom, temp } = this._keyAtom(key);
     try {
-      return !value.isNull;
+      return this._sdk._dictHas(this._ptr, atom._ptr) !== 0;
     } finally {
-      value.drop();  // get() returns an owned ref we never hand out
+      if (temp) atom.drop();
     }
   }
 

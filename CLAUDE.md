@@ -174,6 +174,7 @@ console.log(table.toRows());
 - `is_obj_atom(ptr)` - Check if scalar
 - `is_obj_vector(ptr)` - Check if vector
 - `is_obj_null(ptr)` - Check if null
+- `null_obj()` - The engine's null object (what a JS `null` is stored as)
 - `is_obj_error(ptr)` - Check if error
 
 ### Memory Access (Zero-Copy)
@@ -202,6 +203,8 @@ console.log(table.toRows());
 
 ### Container Operations
 - `dict_keys`, `dict_vals`, `dict_get`
+- `dict_has(dict, key)` - key membership (1/0), independent of the stored value
+- `dict_key_type(dict)` - type code of the keys vector
 - `table_keys`, `table_vals`, `table_col`, `table_row`, `table_count`
 
 ### Query Operations

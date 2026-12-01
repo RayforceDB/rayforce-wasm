@@ -267,11 +267,29 @@ export declare class Dict extends RayObject {
   /** Get values as list */
   values(): List;
   
-  /** Get value by key */
-  get(key: string | Symbol): RayObject;
+  /**
+   * Get value by key. A missing key gives a RayNull, the same as a key that
+   * stores an untyped null; use has() to tell them apart. Keys are matched
+   * as in has(), and the same keys throw.
+   */
+  get(key: string | number | bigint | RayObject): RayObject;
   
-  /** Check if key exists */
-  has(key: string): boolean;
+  /**
+   * Check whether a key is in the dict, whatever value is stored under it
+   * (a key holding a null is still present). A string matches a symbol key
+   * (or a string key of a STR-keyed dict); an integer number or a bigint
+   * matches an I64 key; a number matches an F64 key. For other key types
+   * pass a RayObject of that type. A key of a different type than the
+   * dict's keys (a string on I64 keys, a RayObject of another type) is not
+   * an error: it is not in the dict, so the result is false.
+   *
+   * Throws TypeError for a number or bigint the dict's key type cannot take
+   * (a non-integer on I64 keys, a bigint on F64 keys, either one on keys
+   * that are neither I64 nor F64) and for a key that is not a string,
+   * number, bigint or RayObject. Throws RangeError for an integer outside
+   * the signed 64-bit range on I64 keys.
+   */
+  has(key: string | number | bigint | RayObject): boolean;
   
   /** Convert to JS object */
   toJS(): Record<string, any>;

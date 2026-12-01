@@ -384,7 +384,13 @@ check('bug4', 'Dict.toJS() and its iterator do not leak keys/values', () => {
   const d = rf.dict({ a: 1, b: 2.5 });
   const valsRc = rcProbe(() => d.values());
   const keysRc = rcProbe(() => d.keys());
-  const elemRc = rcProbe(() => d.values().at(0));
+  // values() hands back an owned ref to the container; drop it and keep only
+  // the element, so the probe does not strand a ref of its own.
+  const elemRc = rcProbe(() => {
+    const vals = d.values();
+    try { return vals.at(0); } finally { vals.drop(); }
+  });
+  assertNoLeak('element probe', valsRc, elemRc);
 
   assertNoLeak('Dict.toJS() vals', valsRc, () => d.toJS());
   assertNoLeak('Dict.toJS() keys', keysRc, () => d.toJS());

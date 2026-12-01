@@ -59,6 +59,12 @@ function assertMissing(dict, key, keyLiteral) {
 function rcProbe(makeHandle) {
   return () => { const h = makeHandle(); try { return h.refCount; } finally { h.drop(); } };
 }
+// Element i of the values, as a handle the caller owns.  values() hands back
+// an owned ref to the container as well, so that one is dropped here.
+function valueAt(dict, i) {
+  const vals = dict.values();
+  try { return vals.at(i); } finally { vals.drop(); }
+}
 function assertNoLeak(label, probe, fn, iterations = 200) {
   const before = probe();
   for (let i = 0; i < iterations; i++) fn();
@@ -265,6 +271,18 @@ check('SYM keys: a number key is rejected', () => withDict(NULLS, d => {
   assert.throws(() => d.has(1), TypeError);
   assert.throws(() => d.get(1n), TypeError);
 }));
+check('I64 keys: an integer outside the signed 64-bit range is a RangeError', () => withDict(INT_KEYS, d => {
+  for (const big of [1n << 63n, -(1n << 63n) - 1n, 1e30]) {
+    assert.throws(() => d.has(big), RangeError, `has(${big})`);
+    assert.throws(() => d.get(big), RangeError, `get(${big})`);
+  }
+}));
+check('a RayObject key of another type misses instead of throwing', () => withDict(INT_KEYS, d => {
+  const sym = rf.symbol('a'), f = rf.f64(2);
+  try {
+    assert.deepEqual([d.has(sym), d.has(f)], [false, false]);
+  } finally { f.drop(); sym.drop(); }
+}));
 check('unsupported key values throw', () => withDict(NULLS, d => {
   for (const bad of [null, undefined, true, {}, [], new Date(0)]) {
     assert.throws(() => d.has(bad), TypeError, `has(${String(bad)})`);
@@ -282,8 +300,11 @@ check('get() on a missing key still returns a RayNull', () => withDict(NULLS, d 
 
 check('has() does not move the refcount of keys, values or elements', () => withDict(NULLS, d => {
   const n = evalJS(`(count ${NULLS})`);
-  const probes = [['keys', rcProbe(() => d.keys())], ['values', rcProbe(() => d.values())]];
-  for (let i = 0; i < n; i++) probes.push([`value ${i}`, rcProbe(() => d.values().at(i))]);
+  const valuesRc = rcProbe(() => d.values());
+  const probes = [['keys', rcProbe(() => d.keys())], ['values', valuesRc]];
+  for (let i = 0; i < n; i++) probes.push([`value ${i}`, rcProbe(() => valueAt(d, i))]);
+  // The probes must not hold on to the containers they read through.
+  assertNoLeak('element probes', valuesRc, () => { for (const [, probe] of probes) probe(); });
   const all = () => { for (const k of ['plain', 'i64', 'span', 'untyped', 'zz']) d.has(k); };
   for (const [label, probe] of probes) assertNoLeak(`has() ${label}`, probe, all);
   assertNoLeak('has() dict', () => d.refCount, all);

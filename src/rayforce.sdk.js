@@ -1549,7 +1549,14 @@ class Dict extends RayObject {
    *   - a string becomes a symbol, or a string atom for STR keys;
    *   - an integer number or a bigint becomes an I64 for I64 keys;
    *   - a number becomes an F64 for F64 keys.
-   * Anything else throws rather than silently missing.
+   * A key boxed this way is only compared, never converted: a RayObject of
+   * another type than the keys, or a string on a dict whose keys are neither
+   * symbols nor strings, is simply not found.  What throws is a plain value
+   * that cannot be boxed for this dict:
+   *   - TypeError for a non-integer number on I64 keys, a bigint on F64
+   *     keys, or a number/bigint on keys that are neither I64 nor F64;
+   *   - TypeError for any other JS value (null, undefined, boolean, object);
+   *   - RangeError for an integer outside the signed 64-bit range on I64 keys.
    * @returns {{ atom: RayObject, temp: boolean }} temp: we minted it, drop it
    */
   _keyAtom(key) {
@@ -1581,7 +1588,12 @@ class Dict extends RayObject {
    * @param {string|number|bigint|RayObject} key - see has() for how a plain
    *   JS key is matched
    * @returns {RayObject}
-   * @throws {TypeError} for a key that cannot be matched to this dict's keys
+   * @throws {TypeError} for a number or bigint this dict's key type cannot
+   *   take (a non-integer on I64 keys, a bigint on F64 keys, either on keys
+   *   that are neither I64 nor F64), and for a key that is not a string,
+   *   number, bigint or RayObject
+   * @throws {RangeError} for an integer outside the signed 64-bit range on
+   *   I64 keys
    */
   get(key) {
     const { atom, temp } = this._keyAtom(key);
@@ -1602,10 +1614,17 @@ class Dict extends RayObject {
    * A string matches a symbol key (or a string key, for STR-keyed dicts).  An
    * integer number or a bigint matches an I64 key and a number matches an F64
    * key.  For any other key type pass a RayObject of that type, e.g.
-   * `rf.i32(1)` or `rf.date(d)`.
+   * `rf.i32(1)` or `rf.date(d)`.  A key of a different type than the dict's
+   * keys (a string on I64 keys, a RayObject of another type) is not an error:
+   * it is not in the dict, so the answer is false.
    * @param {string|number|bigint|RayObject} key
    * @returns {boolean}
-   * @throws {TypeError} for a key that cannot be matched to this dict's keys
+   * @throws {TypeError} for a number or bigint this dict's key type cannot
+   *   take (a non-integer on I64 keys, a bigint on F64 keys, either on keys
+   *   that are neither I64 nor F64), and for a key that is not a string,
+   *   number, bigint or RayObject
+   * @throws {RangeError} for an integer outside the signed 64-bit range on
+   *   I64 keys
    */
   has(key) {
     const { atom, temp } = this._keyAtom(key);

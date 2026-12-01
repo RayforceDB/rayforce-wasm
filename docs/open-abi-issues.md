@@ -3,9 +3,8 @@
 Two defects that PR #7 documents as limits but does not fix. Both were
 measured on a build of `cc1b51d` (core v3.5.0, Emscripten 6.0.6).
 
-**Status:** I64 atoms are fixed on this branch (`rf.i64()` and `I64.value`
-use `init_i64_parts` / `read_i64_lo` / `read_i64_hi`). The temporal scalars
-and the string over-read are still open.
+**Status:** issue 1 is fixed on this branch for I64 and for the temporal
+scalars. Issue 2 (the string over-read) is still open.
 
 ## 1. i64 scalars cross the JS boundary as 32 bits
 
@@ -54,8 +53,8 @@ Not affected: i64 and timestamp **vectors** and table columns (they are read
 and written through `BigInt64Array` views), values the engine parses and
 formats itself, and TIMESPAN atoms.
 
-`test-i64-scalars.mjs` covers the I64 rows and runs in `npm test`. The
-timestamp rows are still wrong; their cases are listed there as skipped.
+`test-i64-scalars.mjs` covers the I64 rows and `test-temporal.mjs` the
+timestamp rows; both run in `npm test`.
 
 ### What the I64 fix changed
 
@@ -68,16 +67,32 @@ timestamp rows are still wrong; their cases are listed there as skipped.
   `Vector.at()`, `Vector.toJS()` and table rows; `I64.isNull` is true and
   `rf.i64(null)` builds it. `I64.value` and `Vector.at(i, true)` keep the raw
   sentinel. Writing null into an I64 vector from JS is not supported.
-  I16 (`0Nh`) and I32 (`0Ni`) atoms and vectors follow the same rule. DATE,
-  TIME and TIMESTAMP nulls are not mapped yet.
+  I16 (`0Nh`) and I32 (`0Ni`) atoms and vectors follow the same rule.
 - The legacy `init_i64` / `read_i64` exports are unchanged for raw callers.
 
-### Still open: temporal scalars
+### Temporal scalars
 
-`init_date`, `init_time`, `init_timestamp` and `read_timestamp` keep the
-`int64_t` signature, so `rf.timestamp(...)` and timestamp atoms read back
-from `eval` are still wrong. Deferred pending a decision on their JS
-representation.
+Fixed the same way, together with two related defects:
+
+- **Exact timestamps.** `rf.timestamp()` uses `init_timestamp_parts(lo, hi)`
+  and `RayTimestamp.value` reads through `read_i64_lo` / `read_i64_hi`. `value`
+  is always a bigint of nanoseconds. `init_date` / `init_time` now take
+  `int32_t`, so negative values (pre-2000 dates) arrive sign-extended.
+- **UTC throughout.** The SDK used `new Date(2000, 0, 1)` (local midnight) as
+  its epoch and `getHours()` for times, so every converted value was shifted
+  by the host's UTC offset, and by a further hour across a DST boundary. It
+  was invisible on UTC machines, CI included. The epoch is now
+  `Date.UTC(2000, 0, 1)`: a `Date` is stored as the instant it is,
+  `rf.date(Date)` takes the UTC calendar day, `rf.time(Date)` the UTC time of
+  day, and `RayDate.toJS()` returns UTC midnight. This matches the engine,
+  whose timestamps are UTC (`.time.utc`, offset-aware string casts).
+- **Nulls.** `0Nd`, `0Nt` and `0Np` read as `null` from atoms, vectors and
+  table rows, with `isNull` true; `rf.date(null)` etc. build them.
+
+`test-temporal.mjs` covers this and re-runs itself under four `TZ` settings.
+
+Not changed: temporal **vector** cells still read as raw numbers (days,
+milliseconds, nanoseconds), not `Date` objects; only their nulls are mapped.
 
 ### Fix options (option 1 is what the I64 fix uses)
 

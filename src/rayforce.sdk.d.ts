@@ -134,21 +134,26 @@ export declare class F64 extends RayObject {
 }
 
 export declare class RayDate extends RayObject {
-  /** Days since 2000-01-01 */
+  /** Days since 2000-01-01; the null atom shows its sentinel here. */
   readonly value: number;
-  toJS(): Date;
+  readonly isNull: boolean;
+  /** UTC midnight of the day, or null for the null atom. */
+  toJS(): Date | null;
 }
 
 export declare class RayTime extends RayObject {
-  /** Milliseconds since midnight */
+  /** Milliseconds since midnight; the null atom shows its sentinel here. */
   readonly value: number;
-  toJS(): { hours: number; minutes: number; seconds: number; milliseconds: number };
+  readonly isNull: boolean;
+  toJS(): { hours: number; minutes: number; seconds: number; milliseconds: number } | null;
 }
 
 export declare class RayTimestamp extends RayObject {
-  /** Nanoseconds since 2000-01-01 */
-  readonly value: number;
-  toJS(): Date;
+  /** Exact nanoseconds since 2000-01-01T00:00:00Z; INT64_MIN for the null atom. */
+  readonly value: bigint;
+  readonly isNull: boolean;
+  /** The UTC instant at millisecond precision, or null for the null atom. */
+  toJS(): Date | null;
 }
 
 export declare class RayTimespan extends RayObject {
@@ -444,13 +449,13 @@ export declare class RayforceSDK {
   f64(value: number): F64;
   
   /** Create a date */
-  date(value: number | Date): RayDate;
+  date(value: number | Date | null): RayDate;
   
   /** Create a time */
-  time(value: number | Date): RayTime;
+  time(value: number | Date | null): RayTime;
   
   /** Create a timestamp */
-  timestamp(value: number | bigint | Date): RayTimestamp;
+  timestamp(value: number | bigint | Date | null): RayTimestamp;
   timespan(value: number | bigint | null): RayTimespan;
   
   /** Create a symbol (interned string) */

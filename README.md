@@ -58,10 +58,19 @@ storage; the existing C-string-based JS string getters can still stop at NUL.
 Raw `Module._*` callers must supply a readable byte span of the stated length.
 A length within linear memory does not prove that the bytes belong to that
 allocation; raw callers already have access to the shared WASM memory. No NUL
-scan or allocation-provenance guarantee is provided. Legacy scalar I64/TIMESTAMP
-constructors and getters can return wrong values even within JavaScript's safe
-integer range. Exact TIMESPAN support does not fix those separate bridges;
-their follow-up must be validated before publishing the package.
+scan or allocation-provenance guarantee is provided.
+
+I64 and TIMESTAMP atoms are exact: `rf.i64()` / `rf.timestamp()` and their
+`.value` readers pass explicit low/high words. `I64.value` is a number when it
+is a safe integer and a bigint otherwise; `RayTimestamp.value` is always a
+bigint of nanoseconds. The remaining `int64_t` returns (lengths, counts, symbol
+ids) are still read as 32 bits, which a wasm32 heap does not exceed in practice.
+
+Temporal values are UTC throughout. A JS `Date` is stored as the instant it is;
+`rf.date(d)` takes its UTC calendar day and `rf.time(d)` its UTC time of day,
+regardless of the host timezone. Integer and temporal nulls (`0Nh`, `0Ni`, `0Nl`,
+`0Nd`, `0Nt`, `0Np`) read as `null` from `toJS()`, `Vector.at()` and table rows;
+`.value` and `at(i, true)` keep the raw sentinel.
 
 Durations are signed **nanoseconds**, not JS dates. `rf.timespan(1n)` creates one
 nanosecond; `.value` is exact `bigint`. `.toJS()` returns `bigint` or `null`.
@@ -166,9 +175,9 @@ rf.i64(42)                     // 64-bit integer
 rf.f64(3.14)                   // 64-bit float
 rf.symbol('name')              // Interned symbol
 rf.string('hello')             // String
-rf.date(new Date())            // Date
-rf.time(new Date())            // Time
-rf.timestamp(new Date())       // Timestamp
+rf.date(new Date())            // Date (UTC calendar day)
+rf.time(new Date())            // Time (UTC time of day)
+rf.timestamp(new Date())       // Timestamp (the UTC instant, exact ns)
 
 // Vectors (with zero-copy TypedArray access)
 rf.vector(Types.I64, [1, 2, 3])

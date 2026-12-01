@@ -198,6 +198,7 @@ EXPORTED_FUNCTIONS = [ \
 	'_init_timestamp', \
 	'_init_timespan_parts', \
 	'_init_i64_parts', \
+	'_init_timestamp_parts', \
 	'_read_i64_lo', \
 	'_read_i64_hi', \
 	'_timespan_vec_mark_nulls', \

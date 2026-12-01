@@ -428,8 +428,11 @@ EMSCRIPTEN_KEEPALIVE ray_t* init_i32(int32_t val)         { return ray_i32(val);
 EMSCRIPTEN_KEEPALIVE ray_t* init_i64(int64_t val)         { return ray_i64(val); }
 EMSCRIPTEN_KEEPALIVE ray_t* init_f32(float val)           { return ray_f32(val); }
 EMSCRIPTEN_KEEPALIVE ray_t* init_f64(double val)          { return ray_f64(val); }
-EMSCRIPTEN_KEEPALIVE ray_t* init_date(int64_t days)       { return ray_date(days); }
-EMSCRIPTEN_KEEPALIVE ray_t* init_time(int64_t ms)         { return ray_time(ms); }
+/* DATE and TIME hold 32-bit values; an int32_t parameter needs no i64
+ * legalization, so a negative value (pre-2000 dates, the null sentinel)
+ * arrives sign-extended instead of with a zero high word. */
+EMSCRIPTEN_KEEPALIVE ray_t* init_date(int32_t days)       { return ray_date(days); }
+EMSCRIPTEN_KEEPALIVE ray_t* init_time(int32_t ms)         { return ray_time(ms); }
 EMSCRIPTEN_KEEPALIVE ray_t* init_timestamp(int64_t ns)    { return ray_timestamp(ns); }
 
 /* Keep signed nanoseconds exact across Emscripten's legalized i64 ABI. */
@@ -486,6 +489,15 @@ EMSCRIPTEN_KEEPALIVE ray_t* init_i64_parts(uint32_t lo, int32_t hi) {
   int64_t v;
   memcpy(&v, &bits, sizeof(v));
   return ray_i64(v);
+}
+/* Exact TIMESTAMP atom (nanoseconds since 2000-01-01 UTC), same (lo, hi)
+ * shape.  read_i64_lo / read_i64_hi read the shared 64-bit payload and serve
+ * TIMESTAMP atoms too. */
+EMSCRIPTEN_KEEPALIVE ray_t* init_timestamp_parts(uint32_t lo, int32_t hi) {
+  uint64_t bits = ((uint64_t)(uint32_t)hi << 32) | lo;
+  int64_t ns;
+  memcpy(&ns, &bits, sizeof(ns));
+  return ray_timestamp(ns);
 }
 EMSCRIPTEN_KEEPALIVE uint32_t read_i64_lo(ray_t* obj) {
   return obj ? (uint32_t)(uint64_t)obj->i64 : 0;

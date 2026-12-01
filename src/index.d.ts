@@ -34,9 +34,9 @@ export declare const create: {
   readonly list: (items?: any[]) => ReturnType<RayforceSDK['list']>;
   readonly dict: (value: Record<string, any>) => ReturnType<RayforceSDK['dict']>;
   readonly table: (columns: Record<string, any[]>) => ReturnType<RayforceSDK['table']>;
-  readonly date: (value: number | Date) => ReturnType<RayforceSDK['date']>;
-  readonly time: (value: number | Date) => ReturnType<RayforceSDK['time']>;
-  readonly timestamp: (value: number | bigint | Date) => ReturnType<RayforceSDK['timestamp']>;
+  readonly date: (value: number | Date | null) => ReturnType<RayforceSDK['date']>;
+  readonly time: (value: number | Date | null) => ReturnType<RayforceSDK['time']>;
+  readonly timestamp: (value: number | bigint | Date | null) => ReturnType<RayforceSDK['timestamp']>;
   readonly timespan: (value: number | bigint | null) => import('./rayforce.sdk.js').RayTimespan;
 };
 

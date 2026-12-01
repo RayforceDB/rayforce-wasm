@@ -3,8 +3,8 @@
 // to (lo, hi) under WASM_BIGINT=0 and a one-'number' cwrap kept only the low
 // word; rf.i64() and I64.value now use explicit lo/hi bridges.
 //
-// The temporal scalars (DATE / TIME / TIMESTAMP atoms) have the same defect
-// and are NOT fixed yet; their cases are listed with `skip` and do not gate.
+// The temporal scalars use the same bridges and are covered, with the
+// timezone rules, in test-temporal.mjs.
 // Cases marked "control" passed before the fix.
 
 import assert from 'node:assert/strict';
@@ -16,7 +16,6 @@ function check(name, fn) {
   try { fn(); results.push({ name, ok: true }); }
   catch (error) { results.push({ name, ok: false, error }); }
 }
-function skip(name) { results.push({ name, ok: true, skipped: true }); }
 const evalJS = src => { const r = rf.eval(src); try { return r.toJS(); } finally { r.drop(); } };
 const fmt = obj => { try { return rf.format(obj); } finally { obj.drop(); } };
 
@@ -33,7 +32,6 @@ check('rf.i64(-1) is -1 inside the engine', () => {
   assert.equal(fmt(rf.i64(-1)), '-1');
   assert.equal(evalJS('(+ 0 (- 0 1))'), -1);
 });
-skip('rf.timestamp(Date) builds the right instant');
 
 // --- returns: read_i64 / read_timestamp return int64_t, JS sees the low word
 check('an i64 atom >= 2^31 reads back intact', () => {
@@ -42,7 +40,6 @@ check('an i64 atom >= 2^31 reads back intact', () => {
 check('an i64 atom >= 2^32 reads back intact', () => {
   assert.equal(Number(evalJS('1099511627776')), 1099511627776);
 });
-skip('a timestamp atom decodes to the right Date');
 
 check('bigint input and output are exact past 2^53', () => {
   const big = rf.i64(9007199254740993n);
@@ -148,13 +145,6 @@ for (const [name, lit, make, sentinel] of [
     table.drop();
   });
 }
-check('control: DATE / TIME vectors are not null-mapped', () => {
-  // Same Int32Array layout as I32, deliberately left raw for now.
-  const dates = rf.eval("(as 'DATE [1 0Nl])");
-  assert.deepEqual(dates.toJS(), [1, -(2 ** 31)]);
-  dates.drop();
-});
-
 // --- controls: unaffected paths
 check('control: i64 atoms in [0, 2^31) round-trip', () => {
   assert.equal(Number(evalJS('12345')), 12345);
@@ -176,10 +166,10 @@ check('control: TIMESPAN atoms are exact (lo/hi parts bridge)', () => {
 });
 
 const failed = results.filter(r => !r.ok);
-for (const { name, ok, error, skipped } of results) {
-  console.log(`  ${skipped ? 'skip' : ok ? 'ok  ' : 'FAIL'} ${name}`);
+for (const { name, ok, error } of results) {
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${name}`);
   if (!ok) console.log(`         ${String(error.message).split('\n').filter(Boolean).join(' | ')}`);
 }
-const skipped = results.filter(r => r.skipped).length;
-console.log(`\n${results.length - failed.length - skipped}/${results.length - skipped} passed, ${failed.length} failed, ${skipped} skipped (temporal scalars)`);
+console.log(`
+${results.length - failed.length}/${results.length} passed, ${failed.length} failed`);
 if (failed.length) process.exitCode = 1;

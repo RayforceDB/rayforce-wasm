@@ -260,7 +260,10 @@ EXPORTED_FUNCTIONS = [ \
 	'_intern_symbol', \
 	'_global_set', \
 	'_dispose_owned_error', \
-	'_get_type_name' \
+	'_get_type_name', \
+	'_emscripten_stack_get_base', \
+	'_emscripten_stack_get_end', \
+	'_emscripten_stack_get_current' \
 ]
 
 # Emscripten runtime methods available to JavaScript
@@ -397,6 +400,22 @@ wasm-debug: check-emcc $(DIST_DIR) $(BUILD_DIR)/lib$(TARGET).a $(WASM_MAIN_OBJ) 
 		-L$(BUILD_DIR) -l$(TARGET)
 	@echo "✅ Debug WASM build complete: $(DIST_DIR)/$(TARGET)-debug.js"
 
+# Release objects linked with stack checks: Emscripten writes cookies at the
+# stack end and instruments every SP change.  Used by test:stack-check.
+STACK_CHECK_DIR = $(BUILD_DIR)/stack-check
+wasm-stack-check: CFLAGS = $(WASM_CFLAGS)
+wasm-stack-check: check-emcc $(BUILD_DIR)/lib$(TARGET).a $(WASM_MAIN_OBJ) $(WASM_PLATFORM_OBJ)
+	@mkdir -p $(STACK_CHECK_DIR)
+	$(CC) -I$(SRC_DIR) $(CFLAGS) -o $(STACK_CHECK_DIR)/$(TARGET).js \
+		$(ALL_OBJS) \
+		-s "EXPORTED_FUNCTIONS=$(EXPORTED_FUNCTIONS)" \
+		-s "EXPORTED_RUNTIME_METHODS=$(EXPORTED_RUNTIME_METHODS)" \
+		$(WASM_LDFLAGS) \
+		-s STACK_OVERFLOW_CHECK=2 \
+		-s ASSERTIONS=1 \
+		-L$(BUILD_DIR) -l$(TARGET)
+	@echo "✅ Stack-checked WASM build complete: $(STACK_CHECK_DIR)/$(TARGET).js"
+
 # Build with preloaded examples (standalone version)
 wasm-standalone: CFLAGS = $(WASM_CFLAGS)
 wasm-standalone: check-emcc $(DIST_DIR) $(BUILD_DIR)/lib$(TARGET).a $(WASM_MAIN_OBJ) $(WASM_PLATFORM_OBJ)
@@ -469,6 +488,7 @@ help:
 	@echo "Build Targets:"
 	@echo "  make wasm          - Build optimized WASM module (ES6)"
 	@echo "  make wasm-debug    - Build debug version with assertions"
+	@echo "  make wasm-stack-check - Release objects linked with stack checks (build/stack-check)"
 	@echo "  make wasm-standalone - Build with preloaded examples"
 	@echo ""
 	@echo "High-level Commands:"
@@ -509,5 +529,5 @@ show-flags:
 	@echo "RAYFORCE_VERSION: $(RAYFORCE_VERSION)"
 	@echo "RAYFORCE_GIT_COMMIT: $(RAYFORCE_GIT_COMMIT)"
 
-.PHONY: default pull check-emcc wasm wasm-debug wasm-standalone \
+.PHONY: default pull check-emcc wasm wasm-debug wasm-stack-check wasm-standalone \
 	app dev serve test clean clean-all help show-sources show-flags

@@ -33,7 +33,8 @@
     "test:types": "tsc --noEmit --strict --target ES2020 --module NodeNext --moduleResolution NodeNext test/typed-timespan.ts test/typed-create.ts",
     "test:wire4": "npm test",
     "test:wire4:examples": "npm run test:examples",
-    "test:sdk-abi:browser": "node test-sdk-abi-browser.mjs"
+    "test:sdk-abi:browser": "node test-sdk-abi-browser.mjs",
+    "test:stack-check": "make wasm-stack-check && RAYFORCE_WASM_PATH=build/stack-check/rayforce.js node test-memory-safety.mjs"
   },
   "keywords": [
     "rayforce",

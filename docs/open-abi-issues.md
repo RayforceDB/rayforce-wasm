@@ -1,18 +1,20 @@
-# Open ABI issues on the v3.5.0 branch
+# ABI fixes and remaining limits on the v3.5.0 branch
 
-Two defects that PR #7 documents as limits but does not fix. Both were
-measured on a build of `cc1b51d` (core v3.5.0, Emscripten 6.0.6).
+Two findings originally measured on `cc1b51d` (core v3.5.0, Emscripten
+6.0.6). The scalar bridge defect below is now fixed; its examples preserve
+the pre-fix observations.
 
 **Status:** issue 1 is fixed on this branch for I64 and for the temporal
-scalars. Issue 2 (the string over-read) is still open.
+scalars. Raw string calls still require a readable span supplied by the caller,
+as documented in the README; this is not an allocation-provenance API.
 
 ## 1. i64 scalars cross the JS boundary as 32 bits
 
-### Cause
+### Cause before the scalar fix
 
 The build links with `-s WASM_BIGINT=0`, which legalizes every `int64_t`
 parameter into two i32 words (lo, hi) and every `int64_t` return into a low
-word plus a side-channel high word. The SDK cwraps each of these as a single
+word plus a side-channel high word. The original SDK cwrapped each as a single
 `'number'`, so:
 
 - a trailing `int64_t` **parameter** receives the JS value as its low word and
@@ -29,9 +31,10 @@ Parameters: `init_i64`, `init_date`, `init_time`, `init_timestamp`.
 
 Returns: `read_i64`, `read_timestamp`, `read_symbol_id`, `get_obj_len`,
 `str_atom_len`, `get_data_byte_size`, `intern_symbol`, `get_cmd_counter`,
-`table_count`. The length-like ones only go wrong past 2^31, which a wasm32
-heap cannot reach in practice; `read_i64` and `read_timestamp` go wrong on
-ordinary data.
+`table_count`. The remaining legacy length/count/symbol-ID result bridges
+still expose only a signed low 32-bit word. The wasm32 heap size is not a
+general exactness guarantee for those values. SDK I64 and timestamp readers
+now use the separate low/high-word bridges described below.
 
 ### Observed (before the I64 fix)
 
@@ -94,7 +97,7 @@ Fixed the same way, together with two related defects:
 Not changed: temporal **vector** cells still read as raw numbers (days,
 milliseconds, nanoseconds), not `Date` objects; only their nulls are mapped.
 
-### Fix options (option 1 is what the I64 fix uses)
+### Bridge options considered (option 1 is implemented)
 
 1. **lo/hi parts bridges** (recommended). PR #7 already does this for
    TIMESPAN: `init_timespan_parts(uint32_t lo, int32_t hi)`,
@@ -108,9 +111,8 @@ milliseconds, nanoseconds), not `Date` objects; only their nulls are mapped.
    `Module._*` ABI for embedders.
 3. Pass values as decimal strings. Works, but allocates per call.
 
-Whichever is chosen, `I64.toJS()` needs a decision for values past 2^53:
-return a BigInt (as `Vector.toJS()` already does) rather than a rounded
-Number.
+The implemented `I64.toJS()` contract returns an exact BigInt for values
+outside the safe Number range, rather than a rounded Number.
 
 ## 2. Raw string exports trust the caller's length
 

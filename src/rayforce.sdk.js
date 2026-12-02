@@ -1480,7 +1480,7 @@ class List extends RayObject {
       // ours to dispose; the caller's item and original list remain theirs.
       let message;
       try {
-        message = this._sdk._getErrorMessage(ptr);
+        message = this._sdk._errorText(ptr);
       } finally {
         if (ptr !== inputPtr && ptr !== this._ptr) this._sdk._disposeOwnedError(ptr);
       }

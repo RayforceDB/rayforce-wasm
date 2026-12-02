@@ -15,10 +15,31 @@ or on-disk formats are not promised compatible.
 From a fresh checkout with Emscripten 6.0.6 activated:
 
 ```sh
+npm install --ignore-scripts --no-package-lock
 make app
 npm test
 npm run test:examples
 ```
+
+Browser tests use local Chrome by default. To use Playwright Chromium instead,
+run `npx playwright install chromium`, then
+`BROWSER_CHANNEL=chromium npm run test:examples`.
+
+Optional profile validation, after the release build:
+
+```sh
+make wasm-debug
+npm run test:profiles
+```
+
+Release and debug use separate object directories. The debug profile retains
+assertions, SAFE_HEAP and stack checks. The WASM heap portability guard excludes
+native execinfo/backtrace calls, not DEBUG diagnostics or aborts. The bounded
+profile test checks grouped values, including
+nine key columns, without painting linear memory. It is not a full-core or
+memory-exhaustion test. Other compiler-flag changes still require a clean build.
+Debug artifacts are local development outputs; use a clean release output
+directory for package checks.
 
 `pull` fetches `RAYFORCE_REF` and requires its resolved commit to equal
 `RAYFORCE_COMMIT`. Override both together, never a version label alone. A moved
@@ -63,8 +84,9 @@ scan or allocation-provenance guarantee is provided.
 I64 and TIMESTAMP atoms are exact: `rf.i64()` / `rf.timestamp()` and their
 `.value` readers pass explicit low/high words. `I64.value` is a number when it
 is a safe integer and a bigint otherwise; `RayTimestamp.value` is always a
-bigint of nanoseconds. The remaining `int64_t` returns (lengths, counts, symbol
-ids) are still read as 32 bits, which a wasm32 heap does not exceed in practice.
+bigint of nanoseconds. The remaining `int64_t` result bridges (lengths, counts,
+and symbol IDs) still return only a signed low 32-bit word. This is a separate
+legacy ABI limitation, not an exact arbitrary-64-bit interface.
 
 Temporal values are UTC throughout. A JS `Date` is stored as the instant it is;
 `rf.date(d)` takes its UTC calendar day and `rf.time(d)` its UTC time of day,
@@ -337,7 +359,8 @@ cd emsdk && ./emsdk install 6.0.6 && ./emsdk activate 6.0.6
 source emsdk_env.sh
 cd ..
 
-# Build from GitHub sources
+# Install SDK test dependencies and build from GitHub sources
+npm install --ignore-scripts --no-package-lock
 make app
 
 # Or rebuild the already fetched nested sources, without fetching

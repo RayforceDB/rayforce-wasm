@@ -20,7 +20,20 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 git init -q "$tmp"
 git -C "$tmp" remote add origin "$url"
-git -C "$tmp" fetch --depth 1 origin "$ref"
+# Retain only an explicitly requested tag, never auto-follow unrelated tags.
+# Short numeric release names mean tags; branches with those names must use
+# refs/heads/... . Metadata still comes from the fetched tag at verified HEAD.
+case "$ref" in
+  refs/tags/*) fetch_ref="$ref:$ref" ;;
+  *)
+    if printf '%s\n' "$ref" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+      fetch_ref="refs/tags/$ref:refs/tags/$ref"
+    else
+      fetch_ref=$ref
+    fi
+    ;;
+esac
+git -C "$tmp" fetch --depth 1 --no-tags origin "$fetch_ref"
 git -C "$tmp" checkout -q --detach FETCH_HEAD
 actual=$(git -C "$tmp" rev-parse HEAD)
 [ "$actual" = "$commit" ] || {

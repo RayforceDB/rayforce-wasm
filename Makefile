@@ -20,7 +20,7 @@ BUILD_DIR = $(EXEC_DIR)/build
 DIST_DIR = $(EXEC_DIR)/dist
 SRC_DIR = $(EXEC_DIR)/src
 OBJ_DIR = $(BUILD_DIR)/obj
-RAYFORCE_PATCH = $(EXEC_DIR)/patches/rayforce-v3.5.0-wasm.patch
+RAYFORCE_PATCH ?= $(EXEC_DIR)/patches/rayforce-v3.5.0-wasm.patch
 
 # Use the pinned nested checkout by default; external source requires an explicit override.
 # Core layout: public umbrella header in include/, sources nested under src/{core,io,lang,mem,ops,store,table,vec}.
@@ -316,6 +316,11 @@ WASM_MAIN_OBJ = $(OBJ_DIR)/main.o
 WASM_PLATFORM_OBJ = $(OBJ_DIR)/platform-stubs.o
 ALL_OBJS = $(CORE_OBJS) $(WASM_MAIN_OBJ) $(WASM_PLATFORM_OBJ)
 
+# Keep DEBUG objects independent; release paths and archive stay unchanged.
+DEBUG_OBJ_DIR = $(BUILD_DIR)/obj-debug
+DEBUG_CORE_OBJS = $(patsubst $(RAYFORCE_SRC)/%.c, $(DEBUG_OBJ_DIR)/%.o, $(CORE_SRCS))
+DEBUG_ALL_OBJS = $(DEBUG_CORE_OBJS) $(DEBUG_OBJ_DIR)/main.o $(DEBUG_OBJ_DIR)/platform-stubs.o
+
 # ============================================================================
 # Default Target
 # ============================================================================
@@ -364,6 +369,19 @@ $(WASM_MAIN_OBJ): $(WASM_MAIN) | $(OBJ_DIR)
 $(WASM_PLATFORM_OBJ): $(SRC_DIR)/platform-stubs.c | $(OBJ_DIR)
 	$(CC) -I$(RAYFORCE_INC) -I$(RAYFORCE_SRC) -c $< $(CFLAGS) -o $@
 
+# Debug compiles never read or overwrite release objects/the release archive.
+$(DEBUG_OBJ_DIR)/%.o: $(RAYFORCE_SRC)/%.c
+	@mkdir -p $(@D)
+	$(CC) -I$(RAYFORCE_INC) -I$(RAYFORCE_SRC) -c $< $(CFLAGS) $(FP_STRICT_$*) -o $@
+
+$(DEBUG_OBJ_DIR)/main.o: $(WASM_MAIN)
+	@mkdir -p $(@D)
+	$(CC) -I$(RAYFORCE_INC) -I$(RAYFORCE_SRC) -c $< $(CFLAGS) -o $@
+
+$(DEBUG_OBJ_DIR)/platform-stubs.o: $(SRC_DIR)/platform-stubs.c
+	@mkdir -p $(@D)
+	$(CC) -I$(RAYFORCE_INC) -I$(RAYFORCE_SRC) -c $< $(CFLAGS) -o $@
+
 # Build static library
 $(BUILD_DIR)/lib$(TARGET).a: $(CORE_OBJS)
 	$(AR) rc $@ $(CORE_OBJS)
@@ -391,13 +409,12 @@ wasm: check-emcc $(DIST_DIR) $(BUILD_DIR)/lib$(TARGET).a $(WASM_MAIN_OBJ) $(WASM
 
 # Build debug version with assertions and safety checks
 wasm-debug: CFLAGS = $(DEBUG_CFLAGS)
-wasm-debug: check-emcc $(DIST_DIR) $(BUILD_DIR)/lib$(TARGET).a $(WASM_MAIN_OBJ) $(WASM_PLATFORM_OBJ)
+wasm-debug: check-emcc $(DIST_DIR) $(DEBUG_ALL_OBJS)
 	$(CC) -I$(SRC_DIR) $(CFLAGS) -o $(DIST_DIR)/$(TARGET)-debug.js \
-		$(ALL_OBJS) \
+		$(DEBUG_ALL_OBJS) \
 		-s "EXPORTED_FUNCTIONS=$(EXPORTED_FUNCTIONS)" \
 		-s "EXPORTED_RUNTIME_METHODS=$(EXPORTED_RUNTIME_METHODS)" \
-		$(DEBUG_LDFLAGS) \
-		-L$(BUILD_DIR) -l$(TARGET)
+		$(DEBUG_LDFLAGS)
 	@echo "✅ Debug WASM build complete: $(DIST_DIR)/$(TARGET)-debug.js"
 
 # Release objects linked with stack checks: Emscripten writes cookies at the
@@ -464,7 +481,7 @@ test:
 
 clean:
 	@echo "🧹 Cleaning build artifacts..."
-	@rm -rf $(OBJ_DIR)
+	@rm -rf $(OBJ_DIR) $(DEBUG_OBJ_DIR)
 	@rm -rf $(DIST_DIR)
 	@rm -rf $(BUILD_DIR)/lib$(TARGET).a
 	@echo "✅ Clean complete"

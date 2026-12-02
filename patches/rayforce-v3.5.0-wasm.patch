@@ -85,3 +85,44 @@ diff --git a/src/io/csv.c b/src/io/csv.c
          if (cnt == 0) break;
          chunk_offset = next_offset;
      }
+diff --git a/src/mem/heap.c b/src/mem/heap.c
+--- a/src/mem/heap.c
++++ b/src/mem/heap.c
+@@ -84,5 +84,5 @@
+  * RAY_DFD_NO_ABORT=1 reports without aborting.
+  * ===================================================================== */
+-#if !defined(RAY_OS_WINDOWS)
++#if !defined(RAY_OS_WINDOWS) && !defined(RAY_OS_WASM)
+ #include <execinfo.h>
+ #endif
+@@ -171,6 +171,6 @@
+ static void dfd_report(const char* who, const void* p) {
+     fprintf(stderr, "\n=== DFD: %s on FREED block %p ===\n", who, p);
+-#if !defined(RAY_OS_WINDOWS)
++#if !defined(RAY_OS_WINDOWS) && !defined(RAY_OS_WASM)
+     void* frames[64];
+     int n = backtrace(frames, 64);
+     backtrace_symbols_fd(frames, n, 2);
+diff --git a/src/ops/agg_engine.c b/src/ops/agg_engine.c
+--- a/src/ops/agg_engine.c
++++ b/src/ops/agg_engine.c
+@@ -13212,8 +13212,17 @@
+     uint32_t nk = ext->n_keys;
+     size_t nkc = nk ? nk : 1;
++    /* Symbol IDs remain int64_t on pointer32 targets. Align and size their
++     * scratch slice independently of the four pointer arrays. */
++    const size_t sym_align = _Alignof(int64_t);
++    const size_t tail_per_key = sizeof(int64_t) + 3 * sizeof(void*) + 3;
++    const size_t bytes_per_key = sizeof(void*) + tail_per_key;
++    if (nkc > (SIZE_MAX - (sym_align - 1)) / bytes_per_key)
++        return ray_error("oom", NULL);
++    const size_t sym_offset = (nkc * sizeof(ray_t*) + sym_align - 1) & ~(sym_align - 1);
++    const size_t scratch_bytes = sym_offset + nkc * tail_per_key;
+     ray_t* kc_hdr;
+-    ray_t** key_cols = (ray_t**)scratch_calloc(&kc_hdr, nkc * (5 * sizeof(void*) + 3));
++    ray_t** key_cols = (ray_t**)scratch_calloc(&kc_hdr, scratch_bytes);
+     if (!key_cols) return ray_error("oom", NULL);
+-    int64_t* key_syms = (int64_t*)(key_cols + nkc);
++    int64_t* key_syms = (int64_t*)((char*)key_cols + sym_offset);
+     ray_t** standins = (ray_t**)(key_syms + nkc);
+     agg_keyset_t ks;

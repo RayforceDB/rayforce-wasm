@@ -18,8 +18,10 @@ source emsdk_env.sh
 # Full build from GitHub
 make app
 
-# Development build from local ../rayforce sources
+# Rebuild configured sources (default src/rayforce-repo), without fetching
 make dev
+# Explicit local core override:
+# make dev RAYFORCE_SRC_DIR=/absolute/path/to/rayforce
 
 # Build optimized WASM with SDK (ES6 module)
 make wasm
@@ -29,6 +31,10 @@ make wasm-standalone
 
 # Build debug version with assertions
 make wasm-debug
+
+# Release objects linked with Emscripten stack checks (build/stack-check),
+# then the memory-safety test against that link
+npm run test:stack-check
 
 # Start HTTP server for testing
 make serve
@@ -50,6 +56,7 @@ make clean-all
   - `wasm` - Compiles to ES6 WASM module + copies SDK files
   - `wasm-standalone` - Includes preloaded example files
   - `wasm-debug` - Debug build with assertions and safe heap
+  - `wasm-stack-check` - Release objects linked with `STACK_OVERFLOW_CHECK=2`
 
 ### Directory Structure
 
@@ -115,7 +122,7 @@ console.log(table.toRows());
 
 ```html
 <script type="module">
-  import { init } from 'https://cdn.jsdelivr.net/npm/rayforce-wasm@0.2.1/dist/index.js';
+  import { init } from 'https://cdn.jsdelivr.net/npm/rayforce-wasm@0.3.0/dist/index.js';
   const rf = await init();
   const result = rf.eval('(sum (til 100))');
   console.log(result.toJS()); // 4950
@@ -139,6 +146,7 @@ console.log(table.toRows());
 | DATE | 8 | Int32Array | Days since 2000-01-01 |
 | TIME | 9 | Int32Array | Milliseconds since midnight |
 | TIMESTAMP | 10 | BigInt64Array | Nanoseconds since 2000-01-01 |
+| TIMESPAN | 16 | BigInt64Array | Signed nanoseconds; INT64_MIN is NULL |
 | GUID | 11 | - | 128-bit UUID |
 | SYM | 12 | BigInt64Array | Interned dictionary-encoded string column |
 | STR | 13 | - | Variable-length string (atom or column) |
@@ -171,6 +179,7 @@ console.log(table.toRows());
 - `is_obj_atom(ptr)` - Check if scalar
 - `is_obj_vector(ptr)` - Check if vector
 - `is_obj_null(ptr)` - Check if null
+- `null_obj()` - The engine's null object (what a JS `null` is stored as)
 - `is_obj_error(ptr)` - Check if error
 
 ### Memory Access (Zero-Copy)
@@ -181,12 +190,14 @@ console.log(table.toRows());
 ### Constructors
 - `init_b8`, `init_u8`, `init_i16`, `init_i32`, `init_i64`, `init_f32`, `init_f64`
 - `init_date`, `init_time`, `init_timestamp`
+- `init_i64_parts(lo, hi)` - exact I64 atom (the SDK uses this, not `init_i64`)
 - `init_symbol_str`, `init_string_str`
 - `init_vector`, `init_list`, `init_dict`, `init_table`
 
 ### Readers
 - `read_b8`, `read_u8`, `read_i16`, `read_i32`, `read_i64`, `read_f32`, `read_f64`
 - `read_date`, `read_time`, `read_timestamp`
+- `read_i64_lo`, `read_i64_hi` - exact I64 atom halves
 - `read_symbol_id`, `symbol_to_str`
 - `str_atom_ptr`, `str_atom_len`, `str_vec_get` (RAY_STR helpers)
 - `get_error_code`, `get_error_message`, `get_error_trace`, `get_error_info`
@@ -197,6 +208,8 @@ console.log(table.toRows());
 
 ### Container Operations
 - `dict_keys`, `dict_vals`, `dict_get`
+- `dict_has(dict, key)` - key membership (1/0), independent of the stored value
+- `dict_key_type(dict)` - type code of the keys vector
 - `table_keys`, `table_vals`, `table_col`, `table_row`, `table_count`
 
 ### Query Operations
@@ -222,8 +235,10 @@ console.log(table.toRows());
 
 ## Development Workflow
 
-1. Make changes in `../rayforce/` (main RayforceDB repo)
-2. Run `make dev` to sync and build
+1. Use the fetched `src/rayforce-repo`, or explicitly select a compatible local
+   checkout with `RAYFORCE_SRC_DIR=/absolute/path/to/rayforce`.
+2. Run `make dev` to rebuild those sources; it does not fetch or sync them.
+   Use separate build directories when changing source pins or compiler flags.
 3. Test with `make serve` and open browser to examples/
 4. For production: `make app` builds from fresh GitHub clone
 

@@ -8,7 +8,7 @@ import type {
 
 export * from './rayforce.sdk.js';
 
-export declare const version: '0.2.1';
+export declare const version: '0.3.0';
 
 export interface InitOptions {
   /** URL/path to the Emscripten module loader. Defaults to ./rayforce.js. */
@@ -26,7 +26,7 @@ export declare function reset(): void;
 export declare function evaluate(code: string): RayObject;
 
 export declare const create: {
-  readonly i64: (value: number | bigint) => ReturnType<RayforceSDK['i64']>;
+  readonly i64: (value: number | bigint | null) => ReturnType<RayforceSDK['i64']>;
   readonly f64: (value: number) => ReturnType<RayforceSDK['f64']>;
   readonly string: (value: string) => ReturnType<RayforceSDK['string']>;
   readonly symbol: (value: string) => ReturnType<RayforceSDK['symbol']>;
@@ -34,9 +34,10 @@ export declare const create: {
   readonly list: (items?: any[]) => ReturnType<RayforceSDK['list']>;
   readonly dict: (value: Record<string, any>) => ReturnType<RayforceSDK['dict']>;
   readonly table: (columns: Record<string, any[]>) => ReturnType<RayforceSDK['table']>;
-  readonly date: (value: number | Date) => ReturnType<RayforceSDK['date']>;
-  readonly time: (value: number | Date) => ReturnType<RayforceSDK['time']>;
-  readonly timestamp: (value: number | bigint | Date) => ReturnType<RayforceSDK['timestamp']>;
+  readonly date: (value: number | Date | null) => ReturnType<RayforceSDK['date']>;
+  readonly time: (value: number | Date | null) => ReturnType<RayforceSDK['time']>;
+  readonly timestamp: (value: number | bigint | Date | null) => ReturnType<RayforceSDK['timestamp']>;
+  readonly timespan: (value: number | bigint | null) => import('./rayforce.sdk.js').RayTimespan;
 };
 
 declare const rayforce: {

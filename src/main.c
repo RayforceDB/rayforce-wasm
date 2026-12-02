@@ -1,5 +1,5 @@
 /*
- *   RayforceDB WASM Entry Point — v2 engine
+ *   RayforceDB WASM Entry Point — v3 engine
  *
  *   This file provides the main entry point and exported functions
  *   for the WebAssembly build of RayforceDB.
@@ -7,7 +7,11 @@
  *   Provides a comprehensive JavaScript SDK with zero-copy ArrayBuffer views.
  */
 
+/* ABI and wrapper ownership changes adapted from kurumpa, rayforce-wasm
+ * PR #5 at 4c2e8d4f; pre-narrowing bounds, explicit UTF-8 byte lengths and
+ * owned-error disposal are corrected here for released core v3.5.0. */
 #include <emscripten.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +20,12 @@
 #include <rayforce.h>
 #include "mem/sys.h"
 #include "table/sym.h"
+#include "ops/idxop.h"
+_Static_assert(sizeof(ray_t) == 32, "WASM value header must remain 32 bytes");
+_Static_assert(offsetof(ray_t, _idx_pad) == 8, "index padding must preserve aux high slot");
+_Static_assert(offsetof(ray_index_t, u) == 32, "index union offset changed");
+_Static_assert(sizeof(ray_index_t) == 96, "WASM index payload must reserve 96 bytes");
+
 
 /* Internal-engine functions we reach for WASM glue.  We declare them as
  * externs (rather than including the headers) because core/runtime.h and
@@ -42,11 +52,14 @@ extern const char*  ray_type_name(int8_t type);
 
 extern ray_t*  ray_read_csv(const char* path);
 
+/* table/dict.h: index of key_atom in the dict's keys, or -1 if missing. */
+extern int64_t ray_dict_find_idx(ray_t* d, ray_t* key_atom);
+
 /* ============================================================================
  * IPC stubs
  *
  * src/core/ipc.c is excluded from the WASM build (uses select()/sockets).
- * src/ops/system.c still references these symbols, so provide weak stubs
+ * src/ops/system.c still references these symbols, so provide explicit stubs
  * that return "nyi" errors at runtime.  Browsers can't open raw TCP sockets
  * from WASM anyway — these would be unsuitable even if the engine code
  * compiled.
@@ -240,6 +253,7 @@ EMSCRIPTEN_KEEPALIVE int32_t TYPE_CODE_F64(void)       { return RAY_F64; }
 EMSCRIPTEN_KEEPALIVE int32_t TYPE_CODE_DATE(void)      { return RAY_DATE; }
 EMSCRIPTEN_KEEPALIVE int32_t TYPE_CODE_TIME(void)      { return RAY_TIME; }
 EMSCRIPTEN_KEEPALIVE int32_t TYPE_CODE_TIMESTAMP(void) { return RAY_TIMESTAMP; }
+EMSCRIPTEN_KEEPALIVE int32_t TYPE_CODE_TIMESPAN(void)  { return RAY_TIMESPAN; }
 EMSCRIPTEN_KEEPALIVE int32_t TYPE_CODE_GUID(void)      { return RAY_GUID; }
 EMSCRIPTEN_KEEPALIVE int32_t TYPE_CODE_SYM(void)       { return RAY_SYM; }
 EMSCRIPTEN_KEEPALIVE int32_t TYPE_CODE_STR(void)       { return RAY_STR; }
@@ -274,6 +288,14 @@ EMSCRIPTEN_KEEPALIVE bool is_obj_vector(ray_t* obj) {
 
 EMSCRIPTEN_KEEPALIVE bool is_obj_null(ray_t* obj) {
   return !obj || RAY_IS_NULL(obj);
+}
+
+/* The engine's null value.  A JS null has to cross as this object, not as a
+ * 0 pointer: the glue reads a 0 argument as a failed call (vec_set_idx,
+ * vec_push) and ray_env_set reads it as no value at all.  It is a static,
+ * arena-flagged singleton, so retain/release on it are no-ops. */
+EMSCRIPTEN_KEEPALIVE ray_t* null_obj(void) {
+  return RAY_NULL_OBJ;
 }
 
 EMSCRIPTEN_KEEPALIVE bool is_obj_error(ray_t* obj) {
@@ -368,6 +390,48 @@ EMSCRIPTEN_KEEPALIVE int64_t get_data_byte_size(ray_t* obj) {
  * Atom constructors
  * ============================================================================ */
 
+/* Index, length and symbol-id parameters that cross the JS boundary are
+ * declared `ray_jsidx_t` (double), never int64_t.
+ *
+ * The build links with `-s WASM_BIGINT=0`, which legalizes every i64 parameter
+ * into two i32 words (lo, hi).  The SDK's cwrap arg lists declare one 'number'
+ * per C parameter, so an i64 parameter that is not last shifts every parameter
+ * after it: `vec_set_idx(obj, idx, val)` received `val` as idx's high word and
+ * 0 as `val`, which tripped the `if (!obj || !val)` guard and returned
+ * RAY_NULL_OBJ.  A trailing i64 appeared to work only because the missing high
+ * word defaults to 0 -- it still truncated at 2^32.
+ *
+ * A double is passed as one f64, needs no legalization, matches the JS Number
+ * domain exactly, and represents every integer up to 2^53 -- far beyond any
+ * index reachable in a 4 GiB wasm32 heap.  Call sites in JS stay unchanged. */
+typedef double ray_jsidx_t;
+
+/* Values arriving as f64 are untrusted: JS (or a raw `_fill_i32_vec(p, d, -1)`
+ * probe) can hand us NaN, Infinity, a fraction or a negative.  Casting those
+ * straight to int64_t is undefined for NaN/Inf and, for a negative, yields a
+ * negative count whose byte size wraps to nearly UINT32_MAX once memcpy's
+ * 32-bit size_t truncates it on wasm32.  Narrow only after proving the value
+ * is finite, integral, non-negative and inside the exact-integer range of a
+ * double. */
+#define RAY_JSIDX_MAX 9007199254740991.0 /* 2^53 - 1 */
+
+static bool jsidx_to_i64(ray_jsidx_t v, int64_t* out) {
+  if (!isfinite(v) || v < 0.0 || v > RAY_JSIDX_MAX || v != floor(v)) return false;
+  *out = (int64_t)v;
+  return true;
+}
+
+/* Explicit UTF-8 byte extents, including embedded NUL bytes. SDK callers
+ * supply lengthBytesUTF8(s) for cwrap's encoded copy. Raw pointer/span callers
+ * must provide a valid readable extent; numeric checks do NOT prove pointer
+ * provenance or buffer bounds. Display/read bridges remain C-string based. */
+static bool jsidx_to_strlen(const char* s, ray_jsidx_t len_f, size_t* out) {
+  int64_t n;
+  if (!s || !jsidx_to_i64(len_f, &n) || (uint64_t)n > (uint64_t)SIZE_MAX) return false;
+  *out = (size_t)n;
+  return true;
+}
+
 EMSCRIPTEN_KEEPALIVE ray_t* init_b8(bool val)             { return ray_bool(val); }
 EMSCRIPTEN_KEEPALIVE ray_t* init_u8(uint8_t val)          { return ray_u8(val); }
 EMSCRIPTEN_KEEPALIVE ray_t* init_i16(int16_t val)         { return ray_i16(val); }
@@ -375,16 +439,97 @@ EMSCRIPTEN_KEEPALIVE ray_t* init_i32(int32_t val)         { return ray_i32(val);
 EMSCRIPTEN_KEEPALIVE ray_t* init_i64(int64_t val)         { return ray_i64(val); }
 EMSCRIPTEN_KEEPALIVE ray_t* init_f32(float val)           { return ray_f32(val); }
 EMSCRIPTEN_KEEPALIVE ray_t* init_f64(double val)          { return ray_f64(val); }
-EMSCRIPTEN_KEEPALIVE ray_t* init_date(int64_t days)       { return ray_date(days); }
-EMSCRIPTEN_KEEPALIVE ray_t* init_time(int64_t ms)         { return ray_time(ms); }
+/* DATE and TIME hold 32-bit values; an int32_t parameter needs no i64
+ * legalization, so a negative value (pre-2000 dates, the null sentinel)
+ * arrives sign-extended instead of with a zero high word. */
+EMSCRIPTEN_KEEPALIVE ray_t* init_date(int32_t days)       { return ray_date(days); }
+EMSCRIPTEN_KEEPALIVE ray_t* init_time(int32_t ms)         { return ray_time(ms); }
 EMSCRIPTEN_KEEPALIVE ray_t* init_timestamp(int64_t ns)    { return ray_timestamp(ns); }
 
-EMSCRIPTEN_KEEPALIVE ray_t* init_symbol_str(const char* s, int64_t len) {
-  return ray_sym(ray_sym_intern(s, (size_t)len));
+/* Keep signed nanoseconds exact across Emscripten's legalized i64 ABI. */
+EMSCRIPTEN_KEEPALIVE ray_t* init_timespan_parts(uint32_t lo, int32_t hi) {
+  uint64_t bits = ((uint64_t)(uint32_t)hi << 32) | lo;
+  int64_t ns;
+  memcpy(&ns, &bits, sizeof(ns));
+  /* The released core's atom constructor dereferences a NULL allocation.
+   * Keep allocation failure at this new bridge boundary, not in JS payload. */
+  ray_t* out = ray_alloc(0);
+  if (!out) return NULL;
+  if (RAY_IS_ERR(out)) { ray_error_free(out); return NULL; }
+  out->type = -RAY_TIMESPAN;
+  out->i64 = ns;
+  return out;
+}
+/* Fresh constructor vectors have no aliases or indexes yet. JS observed the
+ * sentinel during its fill loop; publish the hint once, without a second scan. */
+EMSCRIPTEN_KEEPALIVE void timespan_vec_mark_nulls(ray_t* vec) {
+  if (vec && vec->type == RAY_TIMESPAN) vec->attrs |= RAY_ATTR_HAS_NULLS;
+}
+/* ray_vec_set preserves the old owned reference on allocation failure, and
+ * consumes it on a successful COW. Use int32 index/parts to avoid legalized
+ * i64 parameter shifting. Numeric vec_set needs explicit sentinel publication. */
+EMSCRIPTEN_KEEPALIVE ray_t* timespan_vec_set_parts(ray_t* vec, int32_t idx,
+                                                   uint32_t lo, int32_t hi) {
+  if (!vec || vec->type != RAY_TIMESPAN || idx < 0 || idx >= vec->len) return NULL;
+  uint64_t bits = ((uint64_t)(uint32_t)hi << 32) | lo;
+  int64_t ns;
+  memcpy(&ns, &bits, sizeof(ns));
+  ray_t* out = ray_vec_set(vec, idx, &ns);
+  if (RAY_IS_ERR(out)) { ray_error_free(out); return NULL; }
+  if (out && ns == NULL_I64) out->attrs |= RAY_ATTR_HAS_NULLS;
+  return out;
+}
+EMSCRIPTEN_KEEPALIVE uint32_t read_timespan_lo(ray_t* obj) {
+  return obj ? (uint32_t)(uint64_t)obj->i64 : 0;
+}
+EMSCRIPTEN_KEEPALIVE int32_t read_timespan_hi(ray_t* obj) {
+  uint32_t bits = obj ? (uint32_t)((uint64_t)obj->i64 >> 32) : 0;
+  int32_t hi;
+  memcpy(&hi, &bits, sizeof(hi));
+  return hi;
 }
 
-EMSCRIPTEN_KEEPALIVE ray_t* init_string_str(const char* s, int64_t len) {
-  return ray_str(s, (size_t)len);
+
+/* Exact I64 atoms.  init_i64 / read_i64 take and return int64_t, which
+ * WASM_BIGINT=0 legalizes to (lo, hi): through a one-'number' cwrap the high
+ * word is lost in both directions (rf.i64(-1) was stored as 4294967295).
+ * These carry the two halves explicitly, as the TIMESPAN bridge does.  The
+ * legacy exports stay for raw callers that pass (lo, hi) themselves. */
+EMSCRIPTEN_KEEPALIVE ray_t* init_i64_parts(uint32_t lo, int32_t hi) {
+  uint64_t bits = ((uint64_t)(uint32_t)hi << 32) | lo;
+  int64_t v;
+  memcpy(&v, &bits, sizeof(v));
+  return ray_i64(v);
+}
+/* Exact TIMESTAMP atom (nanoseconds since 2000-01-01 UTC), same (lo, hi)
+ * shape.  read_i64_lo / read_i64_hi read the shared 64-bit payload and serve
+ * TIMESTAMP atoms too. */
+EMSCRIPTEN_KEEPALIVE ray_t* init_timestamp_parts(uint32_t lo, int32_t hi) {
+  uint64_t bits = ((uint64_t)(uint32_t)hi << 32) | lo;
+  int64_t ns;
+  memcpy(&ns, &bits, sizeof(ns));
+  return ray_timestamp(ns);
+}
+EMSCRIPTEN_KEEPALIVE uint32_t read_i64_lo(ray_t* obj) {
+  return obj ? (uint32_t)(uint64_t)obj->i64 : 0;
+}
+EMSCRIPTEN_KEEPALIVE int32_t read_i64_hi(ray_t* obj) {
+  uint32_t bits = obj ? (uint32_t)((uint64_t)obj->i64 >> 32) : 0;
+  int32_t hi;
+  memcpy(&hi, &bits, sizeof(hi));
+  return hi;
+}
+
+EMSCRIPTEN_KEEPALIVE ray_t* init_symbol_str(const char* s, ray_jsidx_t len) {
+  size_t n;
+  if (!jsidx_to_strlen(s, len, &n)) return ray_error("length", "init_symbol_str: invalid length");
+  return ray_sym(ray_sym_intern(s, n));
+}
+
+EMSCRIPTEN_KEEPALIVE ray_t* init_string_str(const char* s, ray_jsidx_t len) {
+  size_t n;
+  if (!jsidx_to_strlen(s, len, &n)) return ray_error("length", "init_string_str: invalid length");
+  return ray_str(s, n);
 }
 
 /* ============================================================================
@@ -419,7 +564,12 @@ EMSCRIPTEN_KEEPALIVE int64_t read_symbol_id(ray_t* obj) {
  * thread-local scratch buffer so the returned pointer survives until the
  * next call (Emscripten's UTF8ToString already copies on the JS side
  * before the next call lands). */
-EMSCRIPTEN_KEEPALIVE const char* symbol_to_str(int64_t id) {
+EMSCRIPTEN_KEEPALIVE const char* symbol_to_str(ray_jsidx_t id_f) {
+  int64_t id;
+  if (!jsidx_to_i64(id_f, &id)) {
+    g_sym_to_str_buf[0] = '\0';
+    return g_sym_to_str_buf;
+  }
   ray_t* s = ray_sym_str(id);
   if (!s) {
     g_sym_to_str_buf[0] = '\0';
@@ -436,12 +586,13 @@ EMSCRIPTEN_KEEPALIVE const char* symbol_to_str(int64_t id) {
 /* Resolve a symbol vector cell through the vector's own domain. CSV/splayed
  * columns may use a file-local dictionary whose positions are not runtime
  * symbol IDs. */
-EMSCRIPTEN_KEEPALIVE const char* symbol_vec_get(ray_t* vec, int64_t idx) {
-  if (!vec || ray_type(vec) != RAY_SYM || idx < 0 || idx >= ray_len(vec)) {
+EMSCRIPTEN_KEEPALIVE const char* symbol_vec_get(ray_t* vec, ray_jsidx_t idx) {
+  int64_t i;
+  if (!vec || ray_type(vec) != RAY_SYM || !jsidx_to_i64(idx, &i) || i >= ray_len(vec)) {
     g_sym_to_str_buf[0] = '\0';
     return g_sym_to_str_buf;
   }
-  ray_t* s = ray_sym_vec_cell(vec, idx); /* borrowed from the domain */
+  ray_t* s = ray_sym_vec_cell(vec, i); /* borrowed from the domain */
   if (!s) {
     g_sym_to_str_buf[0] = '\0';
     return g_sym_to_str_buf;
@@ -467,13 +618,14 @@ EMSCRIPTEN_KEEPALIVE int64_t str_atom_len(ray_t* s) {
 
 /* Per-cell read of a RAY_STR vector.  Copies into a thread-local scratch
  * buffer; lifetime as for symbol_to_str. */
-EMSCRIPTEN_KEEPALIVE const char* str_vec_get(ray_t* vec, int64_t idx) {
-  if (!vec) {
+EMSCRIPTEN_KEEPALIVE const char* str_vec_get(ray_t* vec, ray_jsidx_t idx) {
+  int64_t i;
+  if (!vec || !jsidx_to_i64(idx, &i)) {
     g_str_vec_buf[0] = '\0';
     return g_str_vec_buf;
   }
   size_t n = 0;
-  const char* p = ray_str_vec_get(vec, idx, &n);
+  const char* p = ray_str_vec_get(vec, i, &n);
   if (!p) {
     g_str_vec_buf[0] = '\0';
     return g_str_vec_buf;
@@ -494,13 +646,26 @@ EMSCRIPTEN_KEEPALIVE const char* str_vec_get(ray_t* vec, int64_t idx) {
  * typed-array view and have the engine see the elements.  We bridge that
  * by setting v->len = capacity after allocation; data starts zero-filled
  * because mmap'd pages are zero-init. */
-EMSCRIPTEN_KEEPALIVE ray_t* init_vector(int8_t type, int64_t len) {
+EMSCRIPTEN_KEEPALIVE ray_t* init_vector(int8_t type, ray_jsidx_t len_f) {
+  int64_t len;
+  if (!jsidx_to_i64(len_f, &len)) return ray_error("length", "init_vector: invalid length");
+  if (!ray_is_vector_type(type)) return ray_error("type", "init_vector: invalid vector type");
+  /* Released vec_new/sym_vec_new narrow capacity before checking multiplication.
+   * Compare the uint64 count BEFORE native conversion or multiplication. SYM
+   * uses W64 here; all other concrete types use the public element-size table.
+   * ray_alloc handles header/page-rounding overflow separately; do not impose
+   * an arbitrary smaller heap cap. list_new already has its own uint64 guard. */
+  size_t esz = type == RAY_SYM ? sizeof(int64_t) : ray_type_sizes[(uint8_t)type];
+  if (!esz || (uint64_t)len > (uint64_t)(SIZE_MAX / esz))
+    return ray_error("length", "init_vector: byte capacity exceeds SIZE_MAX");
   ray_t* v = (type == RAY_SYM) ? ray_sym_vec_new(RAY_SYM_W64, len) : ray_vec_new(type, len);
   if (v && !RAY_IS_ERR(v)) v->len = len;
   return v;
 }
 
-EMSCRIPTEN_KEEPALIVE ray_t* init_list(int64_t len) {
+EMSCRIPTEN_KEEPALIVE ray_t* init_list(ray_jsidx_t len_f) {
+  int64_t len;
+  if (!jsidx_to_i64(len_f, &len)) return ray_error("length", "init_list: invalid length");
   ray_t* l = ray_list_new(len);
   if (l && !RAY_IS_ERR(l)) {
     /* Slots default to RAY_NULL_OBJ so iteration / drop is safe before
@@ -531,7 +696,7 @@ static const void* scalar_addr(ray_t* atom, int8_t target_type) {
     case RAY_I16:                       return &atom->i16;
     case RAY_I32:                       return &atom->i32;
     case RAY_I64: case RAY_DATE:
-    case RAY_TIME: case RAY_TIMESTAMP:
+    case RAY_TIME: case RAY_TIMESTAMP: case RAY_TIMESPAN:
     case RAY_SYM:                       return &atom->i64;
     case RAY_F32: {
       static _Thread_local float f;     /* narrow once into a stable slot */
@@ -558,14 +723,17 @@ static ray_t* box_vec_element(int8_t vec_type, const void* p) {
     case RAY_DATE:      return ray_date(*(const int32_t*)p);
     case RAY_TIME:      return ray_time(*(const int32_t*)p);
     case RAY_TIMESTAMP: return ray_timestamp(*(const int64_t*)p);
+    case RAY_TIMESPAN:  return ray_timespan(*(const int64_t*)p);
     case RAY_SYM:       return ray_sym(*(const int64_t*)p);
     case RAY_GUID:      return ray_guid((const uint8_t*)p);
     default:            return RAY_NULL_OBJ;
   }
 }
 
-EMSCRIPTEN_KEEPALIVE ray_t* vec_at_idx(ray_t* obj, int64_t idx) {
-  if (!obj) return RAY_NULL_OBJ;
+EMSCRIPTEN_KEEPALIVE ray_t* vec_at_idx(ray_t* obj, ray_jsidx_t idx_f) {
+  int64_t idx;
+  /* An unusable index reads like an out-of-range one: RAY_NULL_OBJ. */
+  if (!obj || !jsidx_to_i64(idx_f, &idx)) return RAY_NULL_OBJ;
   int8_t t = ray_type(obj);
   if (t == RAY_LIST) {
     ray_t* item = ray_list_get(obj, idx);
@@ -581,11 +749,14 @@ EMSCRIPTEN_KEEPALIVE ray_t* vec_at_idx(ray_t* obj, int64_t idx) {
   return box_vec_element(t, p);
 }
 
-EMSCRIPTEN_KEEPALIVE ray_t* vec_set_idx(ray_t* obj, int64_t idx, ray_t* val) {
+EMSCRIPTEN_KEEPALIVE ray_t* vec_set_idx(ray_t* obj, ray_jsidx_t idx_f, ray_t* val) {
+  int64_t idx;
   if (!obj || !val) return RAY_NULL_OBJ;
+  if (!jsidx_to_i64(idx_f, &idx)) return ray_error("index", "vec_set_idx: invalid index");
   int8_t t = ray_type(obj);
   if (t == RAY_LIST) {
-    ray_retain(val);
+    /* ray_list_set retains `val` itself — the caller's ref stays its own.
+     * Retaining here too would strand one ref per element. */
     return ray_list_set(obj, idx, val);
   }
   if (t == RAY_STR) {
@@ -601,7 +772,7 @@ EMSCRIPTEN_KEEPALIVE ray_t* vec_push(ray_t* obj, ray_t* val) {
   if (!obj || !val) return RAY_NULL_OBJ;
   int8_t t = ray_type(obj);
   if (t == RAY_LIST) {
-    ray_retain(val);
+    /* ray_list_append retains `val` itself — see vec_set_idx. */
     return ray_list_append(obj, val);
   }
   if (t == RAY_STR) {
@@ -613,11 +784,13 @@ EMSCRIPTEN_KEEPALIVE ray_t* vec_push(ray_t* obj, ray_t* val) {
   return ray_vec_append(obj, sp);
 }
 
-EMSCRIPTEN_KEEPALIVE ray_t* vec_insert(ray_t* obj, int64_t idx, ray_t* val) {
+EMSCRIPTEN_KEEPALIVE ray_t* vec_insert(ray_t* obj, ray_jsidx_t idx_f, ray_t* val) {
+  int64_t idx;
   if (!obj || !val) return RAY_NULL_OBJ;
+  if (!jsidx_to_i64(idx_f, &idx)) return ray_error("index", "vec_insert: invalid index");
   int8_t t = ray_type(obj);
   if (t == RAY_LIST) {
-    ray_retain(val);
+    /* ray_list_insert_at retains `val` itself — see vec_set_idx. */
     return ray_list_insert_at(obj, idx, val);
   }
   if (t == RAY_STR) {
@@ -637,22 +810,28 @@ EMSCRIPTEN_KEEPALIVE ray_t* vec_insert(ray_t* obj, int64_t idx, ray_t* val) {
  * the JS wrappers must build vectors fresh before filling.
  * ============================================================================ */
 
-EMSCRIPTEN_KEEPALIVE void fill_i64_vec(ray_t* obj, int64_t* data, int64_t len) {
-  if (!obj || !data || obj->type != RAY_I64) return;
+EMSCRIPTEN_KEEPALIVE void fill_i64_vec(ray_t* obj, int64_t* data, ray_jsidx_t len_f) {
+  int64_t len;
+  if (!obj || !data || obj->type != RAY_I64 || !jsidx_to_i64(len_f, &len)) return;
   int64_t copy_len = len < ray_len(obj) ? len : ray_len(obj);
-  memcpy(ray_data(obj), data, copy_len * sizeof(int64_t));
+  if (copy_len <= 0) return;
+  memcpy(ray_data(obj), data, (size_t)copy_len * sizeof(int64_t));
 }
 
-EMSCRIPTEN_KEEPALIVE void fill_i32_vec(ray_t* obj, int32_t* data, int64_t len) {
-  if (!obj || !data || obj->type != RAY_I32) return;
+EMSCRIPTEN_KEEPALIVE void fill_i32_vec(ray_t* obj, int32_t* data, ray_jsidx_t len_f) {
+  int64_t len;
+  if (!obj || !data || obj->type != RAY_I32 || !jsidx_to_i64(len_f, &len)) return;
   int64_t copy_len = len < ray_len(obj) ? len : ray_len(obj);
-  memcpy(ray_data(obj), data, copy_len * sizeof(int32_t));
+  if (copy_len <= 0) return;
+  memcpy(ray_data(obj), data, (size_t)copy_len * sizeof(int32_t));
 }
 
-EMSCRIPTEN_KEEPALIVE void fill_f64_vec(ray_t* obj, double* data, int64_t len) {
-  if (!obj || !data || obj->type != RAY_F64) return;
+EMSCRIPTEN_KEEPALIVE void fill_f64_vec(ray_t* obj, double* data, ray_jsidx_t len_f) {
+  int64_t len;
+  if (!obj || !data || obj->type != RAY_F64 || !jsidx_to_i64(len_f, &len)) return;
   int64_t copy_len = len < ray_len(obj) ? len : ray_len(obj);
-  memcpy(ray_data(obj), data, copy_len * sizeof(double));
+  if (copy_len <= 0) return;
+  memcpy(ray_data(obj), data, (size_t)copy_len * sizeof(double));
 }
 
 /* ============================================================================
@@ -689,13 +868,30 @@ EMSCRIPTEN_KEEPALIVE ray_t* dict_get(ray_t* d, ray_t* key) {
   return v ? v : RAY_NULL_OBJ;
 }
 
+/* Key membership.  dict_get cannot answer this: a missing key and a stored
+ * null both come back as a null.  Returns int32_t because an int64_t return
+ * is legalized under WASM_BIGINT=0 and JS would see only the low word. */
+EMSCRIPTEN_KEEPALIVE int32_t dict_has(ray_t* d, ray_t* key) {
+  if (!d || ray_type(d) != RAY_DICT || !key) return 0;
+  return ray_dict_find_idx(d, key) >= 0;
+}
+
+/* Type code of the keys vector, so the SDK can box a plain JS key as the
+ * atom type the lookup needs (it compares atom type to key type exactly).
+ * Returns the NULL type code when d is not a dict. */
+EMSCRIPTEN_KEEPALIVE int32_t dict_key_type(ray_t* d) {
+  if (!d || ray_type(d) != RAY_DICT) return ray_type(RAY_NULL_OBJ);
+  ray_t* k = ray_dict_keys(d);  /* borrowed */
+  return k ? ray_type(k) : ray_type(RAY_NULL_OBJ);
+}
+
 /* ============================================================================
  * Table
  *
  * v2 builds tables column-by-column; init_table replays the v1 contract by
  * iterating the JS-supplied (sym-vec, list-of-cols) and chaining add_col.
- * Each col is retained once because ray_table_add_col → ray_list_append
- * consumes the ref.
+ * ray_table_add_col retains each col itself, so the caller's refs (held by
+ * the JS wrappers) survive the call untouched.
  * ============================================================================ */
 
 EMSCRIPTEN_KEEPALIVE ray_t* init_table(ray_t* keys, ray_t* vals) {
@@ -711,9 +907,10 @@ EMSCRIPTEN_KEEPALIVE ray_t* init_table(ray_t* keys, ray_t* vals) {
 
   int64_t* key_ids = (int64_t*)ray_data(keys);
   for (int64_t i = 0; i < n; i++) {
-    ray_t* col = ray_list_get(vals, i);
+    ray_t* col = ray_list_get(vals, i);  /* borrowed */
     if (!col) continue;
-    ray_retain(col);
+    /* ray_table_add_col retains col_vec itself; an extra retain here would
+     * strand one ref per column. */
     tbl = ray_table_add_col(tbl, key_ids[i], col);
     if (RAY_IS_ERR(tbl)) return tbl;
   }
@@ -737,23 +934,30 @@ EMSCRIPTEN_KEEPALIVE ray_t* table_vals(ray_t* t) {
   ray_t* lst = ray_list_new(n);
   for (int64_t i = 0; i < n; i++) {
     ray_t* col = ray_table_get_col_idx(t, i);  /* borrowed */
-    if (col) ray_retain(col);
+    /* ray_list_append takes the ref the returned list needs; retaining here
+     * too would strand one per column on every .values() call. */
     lst = ray_list_append(lst, col ? col : RAY_NULL_OBJ);
   }
   return lst;
 }
 
-EMSCRIPTEN_KEEPALIVE ray_t* table_col(ray_t* t, const char* name, int64_t len) {
+EMSCRIPTEN_KEEPALIVE ray_t* table_col(ray_t* t, const char* name, ray_jsidx_t len) {
+  size_t n;
   if (!t || ray_type(t) != RAY_TABLE) return RAY_NULL_OBJ;
-  int64_t id = ray_sym_intern(name, (size_t)len);
+  if (!jsidx_to_strlen(name, len, &n)) return RAY_NULL_OBJ;
+  int64_t id = ray_sym_intern(name, n);
   ray_t* col = ray_table_get_col(t, id);  /* borrowed */
   if (col) ray_retain(col);
   return col ? col : RAY_NULL_OBJ;
 }
 
 /* Build a {col_name: col[idx]} dict for one row. */
-EMSCRIPTEN_KEEPALIVE ray_t* table_row(ray_t* t, int64_t idx) {
+EMSCRIPTEN_KEEPALIVE ray_t* table_row(ray_t* t, ray_jsidx_t idx) {
+  int64_t row;
   if (!t || ray_type(t) != RAY_TABLE) return RAY_NULL_OBJ;
+  /* Checked here rather than left to vec_at_idx, so a bad index fails as a
+   * row instead of yielding a dict of nulls. */
+  if (!jsidx_to_i64(idx, &row)) return RAY_NULL_OBJ;
   int64_t n = ray_table_ncols(t);
   ray_t* keys = ray_sym_vec_new(RAY_SYM_W64, n);
   ray_t* vals = ray_list_new(n);
@@ -763,6 +967,8 @@ EMSCRIPTEN_KEEPALIVE ray_t* table_row(ray_t* t, int64_t idx) {
     ray_t* col = ray_table_get_col_idx(t, i);
     ray_t* cell = col ? vec_at_idx(col, idx) : RAY_NULL_OBJ;
     vals = ray_list_append(vals, cell);
+    /* vec_at_idx returned an owned ref and the list took its own. */
+    ray_release(cell);
   }
   return ray_dict_new(keys, vals);
 }
@@ -811,8 +1017,18 @@ EMSCRIPTEN_KEEPALIVE ray_t* table_upsert(ray_t* t, ray_t* match_count, ray_t* da
  * Symbol / global env / type name
  * ============================================================================ */
 
-EMSCRIPTEN_KEEPALIVE int64_t intern_symbol(const char* s, int64_t len) {
-  return ray_sym_intern(s, (size_t)len);
+/* Returns -1 for an invalid length; interned IDs are non-negative slots. */
+EMSCRIPTEN_KEEPALIVE int64_t intern_symbol(const char* s, ray_jsidx_t len) {
+  size_t n;
+  if (!jsidx_to_strlen(s, len, &n)) return -1;
+  return ray_sym_intern(s, n);
+}
+
+/* Only for a newly owned error returned by a throwing SDK mutation. JS must
+ * exclude borrowed input/result aliases and copy the diagnostic before use.
+ * ray_error_free ignores NULL/nonerrors and the static OOM error. */
+EMSCRIPTEN_KEEPALIVE void dispose_owned_error(ray_t* err) {
+  ray_error_free(err);
 }
 
 EMSCRIPTEN_KEEPALIVE ray_t* global_set(ray_t* name, ray_t* val) {

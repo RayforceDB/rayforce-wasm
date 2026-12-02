@@ -22,6 +22,7 @@ export declare const Types: {
   readonly GUID: 11;
   readonly SYM: 12;
   readonly STR: 13;
+  readonly TIMESPAN: 16;
   readonly TABLE: 98;
   readonly DICT: 99;
   readonly LAMBDA: 100;
@@ -101,18 +102,25 @@ export declare class U8 extends RayObject {
 }
 
 export declare class I16 extends RayObject {
+  /** Raw value; the null atom shows its sentinel here. */
   readonly value: number;
-  toJS(): number;
+  readonly isNull: boolean;
+  toJS(): number | null;
 }
 
 export declare class I32 extends RayObject {
+  /** Raw value; the null atom shows its sentinel here. */
   readonly value: number;
-  toJS(): number;
+  readonly isNull: boolean;
+  toJS(): number | null;
 }
 
 export declare class I64 extends RayObject {
-  readonly value: number;
-  toJS(): number;
+  /** Raw value: a number when it is a safe integer, otherwise an exact bigint. */
+  readonly value: number | bigint;
+  /** True for the null atom (0Nl). */
+  readonly isNull: boolean;
+  toJS(): number | bigint | null;
 }
 
 export declare class F32 extends RayObject {
@@ -126,21 +134,33 @@ export declare class F64 extends RayObject {
 }
 
 export declare class RayDate extends RayObject {
-  /** Days since 2000-01-01 */
+  /** Days since 2000-01-01; the null atom shows its sentinel here. */
   readonly value: number;
-  toJS(): Date;
+  readonly isNull: boolean;
+  /** UTC midnight of the day, or null for the null atom. */
+  toJS(): Date | null;
 }
 
 export declare class RayTime extends RayObject {
-  /** Milliseconds since midnight */
+  /** Milliseconds since midnight; the null atom shows its sentinel here. */
   readonly value: number;
-  toJS(): { hours: number; minutes: number; seconds: number; milliseconds: number };
+  readonly isNull: boolean;
+  toJS(): { hours: number; minutes: number; seconds: number; milliseconds: number } | null;
 }
 
 export declare class RayTimestamp extends RayObject {
-  /** Nanoseconds since 2000-01-01 */
-  readonly value: number;
-  toJS(): Date;
+  /** Exact nanoseconds since 2000-01-01T00:00:00Z; INT64_MIN for the null atom. */
+  readonly value: bigint;
+  readonly isNull: boolean;
+  /** The UTC instant at millisecond precision, or null for the null atom. */
+  toJS(): Date | null;
+}
+
+export declare class RayTimespan extends RayObject {
+  /** Exact signed nanoseconds; INT64_MIN is the raw NULL sentinel. */
+  readonly value: bigint;
+  readonly isNull: boolean;
+  toJS(): bigint | null;
 }
 
 export declare class Sym extends RayObject {
@@ -188,15 +208,15 @@ export declare class Vector<T extends TypedArray = TypedArray> extends RayObject
   readonly typedArray: T;
   
   /** Get element at index */
-  at(idx: number): T extends BigInt64Array ? bigint : number;
+  at(idx: number, raw?: boolean): T extends BigInt64Array ? number | bigint | null : number | null;
   
   /** Set element at index */
-  set(idx: number, value: T extends BigInt64Array ? bigint : number): void;
+  set(idx: number, value: T extends BigInt64Array ? number | bigint | null : number): void;
   
   /** Convert to JS array (copies data) */
-  toJS(): Array<T extends BigInt64Array ? number | bigint : number>;
+  toJS(): Array<T extends BigInt64Array ? number | bigint | null : number | null>;
   
-  [Symbol.iterator](): Iterator<T extends BigInt64Array ? bigint : number>;
+  [Symbol.iterator](): Iterator<T extends BigInt64Array ? number | bigint | null : number | null>;
 }
 
 /**
@@ -247,11 +267,29 @@ export declare class Dict extends RayObject {
   /** Get values as list */
   values(): List;
   
-  /** Get value by key */
-  get(key: string | Symbol): RayObject;
+  /**
+   * Get value by key. A missing key gives a RayNull, the same as a key that
+   * stores an untyped null; use has() to tell them apart. Keys are matched
+   * as in has(), and the same keys throw.
+   */
+  get(key: string | number | bigint | RayObject): RayObject;
   
-  /** Check if key exists */
-  has(key: string): boolean;
+  /**
+   * Check whether a key is in the dict, whatever value is stored under it
+   * (a key holding a null is still present). A string matches a symbol key
+   * (or a string key of a STR-keyed dict); an integer number or a bigint
+   * matches an I64 key; a number matches an F64 key. For other key types
+   * pass a RayObject of that type. A key of a different type than the
+   * dict's keys (a string on I64 keys, a RayObject of another type) is not
+   * an error: it is not in the dict, so the result is false.
+   *
+   * Throws TypeError for a number or bigint the dict's key type cannot take
+   * (a non-integer on I64 keys, a bigint on F64 keys, either one on keys
+   * that are neither I64 nor F64) and for a key that is not a string,
+   * number, bigint or RayObject. Throws RangeError for an integer outside
+   * the signed 64-bit range on I64 keys.
+   */
+  has(key: string | number | bigint | RayObject): boolean;
   
   /** Convert to JS object */
   toJS(): Record<string, any>;
@@ -414,13 +452,13 @@ export declare class RayforceSDK {
   u8(value: number): U8;
 
   /** Create a 16-bit integer */
-  i16(value: number): I16;
+  i16(value: number | null): I16;
 
   /** Create a 32-bit integer */
-  i32(value: number): I32;
+  i32(value: number | null): I32;
 
   /** Create a 64-bit integer */
-  i64(value: number | bigint): I64;
+  i64(value: number | bigint | null): I64;
 
   /** Create a 32-bit float */
   f32(value: number): F32;
@@ -429,13 +467,14 @@ export declare class RayforceSDK {
   f64(value: number): F64;
   
   /** Create a date */
-  date(value: number | Date): RayDate;
+  date(value: number | Date | null): RayDate;
   
   /** Create a time */
-  time(value: number | Date): RayTime;
+  time(value: number | Date | null): RayTime;
   
   /** Create a timestamp */
-  timestamp(value: number | bigint | Date): RayTimestamp;
+  timestamp(value: number | bigint | Date | null): RayTimestamp;
+  timespan(value: number | bigint | null): RayTimespan;
   
   /** Create a symbol (interned string) */
   symbol(value: string): Sym;
@@ -448,6 +487,7 @@ export declare class RayforceSDK {
    * @param type - Type code from Types
    * @param lengthOrData - Length or array of values
    */
+  vector(type: 16, lengthOrData: number | Array<number | bigint | null>): Vector<BigInt64Array>;
   vector<T extends TypeCode>(type: T, lengthOrData: number | any[]): Vector;
   
   /**
@@ -482,6 +522,12 @@ export declare class RayforceSDK {
    * Set a global variable
    */
   set(name: string, value: RayObject | any): void;
+
+  /**
+   * Delete a global binding, releasing the engine's ref to its value.
+   * Deleting an absent name is a no-op.
+   */
+  unset(name: string): void;
   
   /**
    * Get a global variable

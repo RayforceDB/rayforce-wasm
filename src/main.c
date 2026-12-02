@@ -967,6 +967,8 @@ EMSCRIPTEN_KEEPALIVE ray_t* table_row(ray_t* t, ray_jsidx_t idx) {
     ray_t* col = ray_table_get_col_idx(t, i);
     ray_t* cell = col ? vec_at_idx(col, idx) : RAY_NULL_OBJ;
     vals = ray_list_append(vals, cell);
+    /* vec_at_idx returned an owned ref and the list took its own. */
+    ray_release(cell);
   }
   return ray_dict_new(keys, vals);
 }

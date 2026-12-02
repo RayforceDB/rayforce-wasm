@@ -561,6 +561,10 @@ class RayforceSDK {
       // v2 vectors are growable; init_vector takes a capacity hint, then
       // each push appends.  For typed numeric vectors we still allocate
       // up-front and write through the typed-array view for speed.
+      // Interning can grow WASM memory, which detaches any view taken before it
+      // and silently discards later writes: intern everything first.
+      const ids = type === Types.SYM
+        ? arr.map(s => BigInt(this._internSymbol(s, this._wasm.lengthBytesUTF8(s)))) : null;
       const vec = new Vector(this, this._constructorPtr(this._initVector(type, arr.length), 'vector()'), type);
       const view = vec.typedArray;
       let hasTimespanNull = false;
@@ -568,8 +572,10 @@ class RayforceSDK {
         if (type === Types.TIMESPAN) {
           view[i] = arr[i];
           hasTimespanNull ||= arr[i] === TIMESPAN_NULL;
-        } else if (type === Types.I64 || type === Types.TIMESTAMP || type === Types.SYM) {
-          view[i] = BigInt(type === Types.SYM ? this._internSymbol(arr[i], this._wasm.lengthBytesUTF8(arr[i])) : arr[i]);
+        } else if (ids) {
+          view[i] = ids[i];
+        } else if (type === Types.I64 || type === Types.TIMESTAMP) {
+          view[i] = BigInt(arr[i]);
         } else {
           view[i] = arr[i];
         }
@@ -606,13 +612,9 @@ class RayforceSDK {
    */
   dict(obj) {
     const keys = Object.keys(obj);
-    const keyVec = this.vector(Types.SYM, keys.length);
+    const keyVec = this.vector(Types.SYM, keys);
     let valList;
     try {
-      const keyView = keyVec.typedArray;
-      for (let i = 0; i < keys.length; i++) {
-        keyView[i] = BigInt(this._internSymbol(keys[i], this._wasm.lengthBytesUTF8(keys[i])));
-      }
       valList = this.list(Object.values(obj));
       // init_dict retains both sides; our wrappers remain ours.
       return new Dict(this, this._initDict(keyVec._ptr, valList._ptr));
@@ -629,13 +631,9 @@ class RayforceSDK {
    */
   table(columns) {
     const colNames = Object.keys(columns);
-    const keyVec = this.vector(Types.SYM, colNames.length);
+    const keyVec = this.vector(Types.SYM, colNames);
     let valList;
     try {
-      const keyView = keyVec.typedArray;
-      for (let i = 0; i < colNames.length; i++) {
-        keyView[i] = BigInt(this._internSymbol(colNames[i], this._wasm.lengthBytesUTF8(colNames[i])));
-      }
       valList = this.list();
       for (const name of colNames) {
         const col = this._arrayToVector(columns[name]);
@@ -669,7 +667,7 @@ class RayforceSDK {
     } else if (typeof first === 'bigint') {
       type = Types.I64;
     } else if (typeof first === 'string') {
-      type = Types.SYM;
+      return this.vector(Types.SYM, arr);
     } else if (first instanceof Date) {
       // vector() validates every Date before it allocates.
       return this.vector(Types.TIMESTAMP, arr);
@@ -682,9 +680,7 @@ class RayforceSDK {
     const view = vec.typedArray;
 
     for (let i = 0; i < arr.length; i++) {
-      if (type === Types.SYM) {
-        view[i] = BigInt(this._internSymbol(arr[i], this._wasm.lengthBytesUTF8(arr[i])));
-      } else if (type === Types.I64) {
+      if (type === Types.I64) {
         view[i] = BigInt(arr[i]);
       } else if (type === Types.B8) {
         view[i] = arr[i] ? 1 : 0;

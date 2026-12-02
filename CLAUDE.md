@@ -32,6 +32,10 @@ make wasm-standalone
 # Build debug version with assertions
 make wasm-debug
 
+# Release objects linked with Emscripten stack checks (build/stack-check),
+# then the memory-safety test against that link
+npm run test:stack-check
+
 # Start HTTP server for testing
 make serve
 
@@ -52,6 +56,7 @@ make clean-all
   - `wasm` - Compiles to ES6 WASM module + copies SDK files
   - `wasm-standalone` - Includes preloaded example files
   - `wasm-debug` - Debug build with assertions and safe heap
+  - `wasm-stack-check` - Release objects linked with `STACK_OVERFLOW_CHECK=2`
 
 ### Directory Structure
 

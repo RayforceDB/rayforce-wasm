@@ -21,12 +21,12 @@ trap 'exit 143' TERM
 git init -q "$tmp"
 git -C "$tmp" remote add origin "$url"
 # Retain only an explicitly requested tag, never auto-follow unrelated tags.
-# Short numeric release names mean tags; branches with those names must use
-# refs/heads/... . Metadata still comes from the fetched tag at verified HEAD.
+# Short numeric release and prerelease names mean tags; colliding branches must
+# use refs/heads/... . Metadata still comes from the fetched tag at verified HEAD.
 case "$ref" in
   refs/tags/*) fetch_ref="$ref:$ref" ;;
   *)
-    if printf '%s\n' "$ref" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+    if printf '%s\n' "$ref" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
       fetch_ref="refs/tags/$ref:refs/tags/$ref"
     else
       fetch_ref=$ref

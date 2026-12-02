@@ -29,6 +29,16 @@ try {
  assert.equal(run('git',['tag','--list'],dest).stdout.trim(),'v3.0.0');
  const managedFlags=()=>run('make',['-s','show-flags','RAYFORCE_SRC_DIR='+dest,'RAYFORCE_REF=v9.9.9','RAYFORCE_COMMIT='+first],fileURLToPath(new URL('.',import.meta.url))).stdout;
  assert.match(managedFlags(),/RAYFORCE_VERSION: 3\.0\.0/);
+ // Short prerelease tags retain their suffix, including annotated prereleases.
+ git('tag','v3.6.0-rc1',first);
+ fetch('v3.6.0-rc1',first);assert.equal(run('git',['tag','--list'],dest).stdout.trim(),'v3.6.0-rc1');
+ assert.match(managedFlags(),/RAYFORCE_VERSION: 3\.6\.0-rc1/);
+ git('branch','v3.6.0-rc1',second);fetch('v3.6.0-rc1',first);
+ fetch('refs/heads/v3.6.0-rc1',second);assert.equal(run('git',['tag','--list'],dest).stdout.trim(),'');
+ assert.match(managedFlags(),/RAYFORCE_VERSION: 0\.0\.0/);
+ git('tag','-a','v3.6.0-rc.2',first,'-m','annotated prerelease');
+ fetch('v3.6.0-rc.2',first);assert.equal(run('git',['tag','--list'],dest).stdout.trim(),'v3.6.0-rc.2');
+ assert.match(managedFlags(),/RAYFORCE_VERSION: 3\.6\.0-rc\.2/);
  // A short numeric release means a tag; a colliding branch must be explicit.
  git('branch','v1.0.0',second);fetch('v1.0.0',first);assert.equal(run('git',['rev-parse','HEAD'],dest).stdout.trim(),first);
  fetch('refs/heads/v1.0.0',second);assert.equal(run('git',['rev-parse','HEAD'],dest).stdout.trim(),second);assert.equal(run('git',['tag','--list'],dest).stdout.trim(),'');

@@ -18,5 +18,10 @@ accelerator is deliberately ignored by wasm32 while its column values
 remain readable. Tests separately save/reload a wasm32 index with its
 own generation.
 
+`core-v3.5.0-wire.json` and `core-v3.6.0-wire.json` come from
+`generate-native-released-frames.c`, built the same way against the
+unmodified released checkout (v3.6.0: `518d7d12c8da06692a547f38dbd5879ed4662f18`,
+`make lib`) with `-DCORE_LABEL='"v3.6.0/<commit>"'`.
+
 Tiny synthetic fixtures, no customer data. Not general cross-version or
 filesystem-format certification.

@@ -1,0 +1,174 @@
+diff --git a/include/rayforce.h b/include/rayforce.h
+index fa6cb8e..5652261 100644
+--- a/include/rayforce.h
++++ b/include/rayforce.h
+@@ -219,7 +219,11 @@ typedef union ray_t {
+              * bytes.  _idx_pad (8-15) is NULL for numeric columns, but
+              * holds str_pool for RAY_STR and sym_domain for RAY_SYM
+              * (attach_finalize preserves it there).  See ops/idxop.h. */
+-            struct { union ray_t* index;         union ray_t* _idx_pad; };
++            struct { union ray_t* index;
++#if UINTPTR_MAX == UINT32_MAX
++                uint8_t _index_ptr_pad[4]; /* keep the second aux slot at byte 8 */
++#endif
++                union ray_t* _idx_pad; };
+             /* RAY_ATTR_HAS_LINK (vectors, RAY_I32/RAY_I64 only): bytes
+              * 8-15 hold an int64 sym ID naming the target table.
+              * link_lo[8] aliases bytes 0-7.  See ops/linkop.h. */
+diff --git a/src/io/csv.c b/src/io/csv.c
+index 764bbe9..0aa8cfc 100644
+--- a/src/io/csv.c
++++ b/src/io/csv.c
+@@ -5089,12 +5089,14 @@ static ray_err_t csv_save_splayed_to_dir(const char* path, char delimiter, bool
+         wrote_any = true;
+         /* The chunk's bytes are done with: drop them from the mapping so a
+          * long file does not pin its whole length in resident memory. */
++#if !defined(RAY_OS_WASM)
+         if (next_offset > chunk_offset) {
+             size_t ps = (size_t)sysconf(_SC_PAGESIZE);
+             size_t a = (chunk_offset + ps - 1) & ~(ps - 1);
+             size_t b = next_offset & ~(ps - 1);
+             if (b > a) madvise((void*)(buf + a), b - a, MADV_DONTNEED);
+         }
++#endif
+         if (cnt == 0) break;
+         chunk_offset = next_offset;
+     }
+diff --git a/src/mem/heap.c b/src/mem/heap.c
+index 2757753..daa355a 100644
+--- a/src/mem/heap.c
++++ b/src/mem/heap.c
+@@ -84,7 +84,7 @@
+  * choice for chasing double releases (found while debugging #240).
+  * RAY_DFD_NO_ABORT=1 reports without aborting.
+  * ===================================================================== */
+-#if !defined(RAY_OS_WINDOWS)
++#if !defined(RAY_OS_WINDOWS) && !defined(RAY_OS_WASM)
+ #include <execinfo.h>
+ #endif
+ 
+@@ -218,7 +218,7 @@ static void dfd_purge_range(uintptr_t lo, uintptr_t hi) {
+ 
+ static void dfd_report(const char* who, const void* p) {
+     fprintf(stderr, "\n=== DFD: %s on FREED block %p ===\n", who, p);
+-#if !defined(RAY_OS_WINDOWS)
++#if !defined(RAY_OS_WINDOWS) && !defined(RAY_OS_WASM)
+     void* frames[64];
+     int n = backtrace(frames, 64);
+     backtrace_symbols_fd(frames, n, 2);
+diff --git a/src/ops/idxop.c b/src/ops/idxop.c
+index 3c7cfbc..50071a4 100644
+--- a/src/ops/idxop.c
++++ b/src/ops/idxop.c
+@@ -1662,16 +1662,28 @@ int64_t ray_index_dict_inline_size(int64_t len, int64_t n_distinct) {
+  * simply ignored (column loads unindexed) rather than mis-decoded.
+  * Generation 1 = the CSR grouped hash layout (table/gkeys/offs/rows);
+  * generation-0 regions carried the retired chain layout. */
++#if defined(RAY_OS_WASM)
++#define RAY_IDX_FORMAT_MAJOR ((uint8_t)129)
++#else
+ #define RAY_IDX_FORMAT_MAJOR ((uint8_t)1)
++#endif
+ /* Generation 2: the same layout with the hash `table`, `offs` and `rows`
+  * stored narrow (see hx_get).  Written only for indexes that carry a narrow
+  * array, so a binary that knows generation 1 alone loads such a column
+  * unindexed instead of misreading it; generation-1 regions read as before. */
++#if defined(RAY_OS_WASM)
++#define RAY_IDX_FORMAT_NARROW ((uint8_t)130)
++#else
+ #define RAY_IDX_FORMAT_NARROW ((uint8_t)2)
++#endif
+ /* Generation 3: a hash table whose home slots are the top hash bits
+  * (RAY_MARK_HASH_HIGH, groups in hash order); arrays narrow or I64 as in
+  * generation 2.  Older binaries load such a column unindexed. */
++#if defined(RAY_OS_WASM)
++#define RAY_IDX_FORMAT_HASH_HIGH ((uint8_t)131)
++#else
+ #define RAY_IDX_FORMAT_HASH_HIGH ((uint8_t)3)
++#endif
+ 
+ /* Hash index arrays whose values are group ids, positions or row ids
+  * (`table`, `offs`, `rows`) fit 32 bits on any column below 2^32 rows; they
+diff --git a/src/ops/idxop.h b/src/ops/idxop.h
+index 85a16e6..93677d6 100644
+--- a/src/ops/idxop.h
++++ b/src/ops/idxop.h
+@@ -158,6 +158,9 @@ typedef struct {
+             int64_t  n_keys;    /* number of non-null rows indexed */
+             int64_t  n_groups;  /* number of distinct keys */
+             int64_t  order_sym; /* optional column symbol ordered within each group */
++#if UINTPTR_MAX == UINT32_MAX
++            uint8_t _wasm32_pad[16]; /* four pointer high halves absent on wasm32 */
++#endif
+         } hash;
+         struct {                /* RAY_IDX_SORT */
+             ray_t* perm;        /* RAY_I64 vec, perm[i] = row id at sorted pos i */
+@@ -259,6 +262,7 @@ _Static_assert(sizeof(((ray_index_t*)0)->u.ukey) <= sizeof(((ray_index_t*)0)->u.
+  * contiguous 32-byte-aligned ray_t blocks mmap'd in place (no serialization).
+  * For the trailing child blocks to stay 32-aligned, the index payload must be a
+  * 32-byte multiple — enforce it so the layout invariant can't silently break. */
++_Static_assert(sizeof(((ray_index_t*)0)->u.hash) == 64, "index hash payload must reserve 64 bytes");
+ _Static_assert(sizeof(ray_index_t) % 32 == 0,
+                "ray_index_t must be a 32-byte multiple for in-place mmap layout");
+ 
+diff --git a/src/ops/query.c b/src/ops/query.c
+index 4ef3232..b97890f 100644
+--- a/src/ops/query.c
++++ b/src/ops/query.c
+@@ -58686,6 +58686,12 @@ by_dict_done:
+                          ? ray_len(by_expr) : 1;
+     if (nk_max < 1) nk_max = 1;
+     int64_t aggs_max = n_out_max + hidden_max;
++#if UINTPTR_MAX == UINT32_MAX
++    /* pointer32: the pointer arrays below alternate with int64 arrays; even
++     * bounds keep every int64 array 8-byte aligned.  Bounds only: capacity. */
++    n_out_max += n_out_max & 1; hidden_max += hidden_max & 1;
++    nk_max += nk_max & 1; aggs_max += aggs_max & 1;
++#endif
+     /* One block for all collector arrays (8-byte elems first, uint16 tail).
+      * The dependent-key names/biases (dep_key_*, at most n_dep_keys each, both
+      * int64) tail the 8-byte region so they share this block's lifetime — freed
+@@ -62498,8 +62504,11 @@ by_dict_done:
+             }
+             if (nc_max < 1) nc_max = 1;
+             ray_t* colops_hdr = NULL;
++            /* The col_ops slots are reused below as int64 output names, so
++             * on pointer32 targets each slot is widened to int64. */
++            const size_t colop_slot = sizeof(ray_op_t*) > sizeof(int64_t) ? sizeof(ray_op_t*) : sizeof(int64_t);
+             ray_op_t** col_ops = (ray_op_t**)scratch_alloc(&colops_hdr,
+-                    (size_t)nc_max * (sizeof(ray_op_t*) + sizeof(int64_t) + sizeof(uint32_t)) + (size_t)(dict_n / 2));
++                    (size_t)nc_max * (colop_slot + sizeof(int64_t) + sizeof(uint32_t)) + (size_t)(dict_n / 2));
+             if (!col_ops) {
+                 ray_graph_free(g); ray_release(tbl);
+                 scratch_free(sel_slots_hdr); DICT_VIEW_CLOSE(dv); return ray_error("oom", NULL);
+@@ -62516,7 +62525,7 @@ by_dict_done:
+              * later one.  where: and by: are compiled outside this
+              * window and stay alias-blind; a sort key names a result
+              * column (see the sort-key loop below). */
+-            int64_t*  alias_syms = (int64_t*)(col_ops + nc_max);
++            int64_t*  alias_syms = (int64_t*)((char*)col_ops + (size_t)nc_max * colop_slot);
+             uint32_t* alias_ids  = (uint32_t*)(alias_syms + nc_max);
+             g->sel_alias_syms = alias_syms;
+             g->sel_alias_ids  = alias_ids;
+@@ -62831,7 +62840,6 @@ by_dict_done:
+                 uint32_t* scalar_cols = alias_ids;
+                 int64_t output_col = 0;
+                 /* outputs no row of the rest can read: of another length */
+-                _Static_assert(sizeof(ray_op_t*) >= sizeof(int64_t), "col_ops holds a name per output");
+                 int64_t* unread = (int64_t*)col_ops;
+                 int64_t n_unread = 0;
+                 for (int64_t i = 0; i + 1 < dict_n; i += 2) {
+diff --git a/src/table/sym.c b/src/table/sym.c
+index 3f336c5..457f07a 100644
+--- a/src/table/sym.c
++++ b/src/table/sym.c
+@@ -157,6 +157,9 @@ typedef struct sym_chunk {
+     size_t used;              /* bumped by its owner (the shared one by fetch-add) */
+     uint32_t win0;            /* its first window */
+     uint32_t pad;
++#if UINTPTR_MAX == UINT32_MAX
++    uint8_t _ptr32_pad[12];   /* pointer32: keep the header 32 bytes */
++#endif
+ } sym_chunk_t;
+ _Static_assert(sizeof(sym_chunk_t) == 32, "atoms stay 32-byte aligned behind the chunk header");
+ #define SYM_WIN_SHIFT    20

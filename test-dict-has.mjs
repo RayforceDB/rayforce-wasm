@@ -278,10 +278,19 @@ check('I64 keys: an integer outside the signed 64-bit range is a RangeError', ()
   }
 }));
 check('a RayObject key of another type misses instead of throwing', () => withDict(INT_KEYS, d => {
-  const sym = rf.symbol('a'), f = rf.f64(2);
+  const sym = rf.symbol('a'), frac = rf.f64(2.5), str = rf.string('2');
   try {
-    assert.deepEqual([d.has(sym), d.has(f)], [false, false]);
-  } finally { f.drop(); sym.drop(); }
+    assert.deepEqual([d.has(sym), d.has(frac), d.has(str)], [false, false, false]);
+  } finally { str.drop(); frac.drop(); sym.drop(); }
+}));
+// Core v3.6.0 compares a numeric probe of another type by value, as atom_eq.
+check('a numeric RayObject key of another type matches by value', () => withDict(INT_KEYS, d => {
+  const f = rf.f64(2), i = rf.i32(1), gone = rf.f64(4);
+  try {
+    assert.deepEqual([d.has(f), d.has(i), d.has(gone)], [true, true, false]);
+    const v = d.get(i);
+    try { assert.equal(v.toJS(), 30); } finally { v.drop(); }
+  } finally { gone.drop(); i.drop(); f.drop(); }
 }));
 check('unsupported key values throw', () => withDict(NULLS, d => {
   for (const bad of [null, undefined, true, {}, [], new Date(0)]) {

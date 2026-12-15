@@ -80,3 +80,45 @@ void ray_ipc_mark_request_args(ray_t* msg) {
     for (int64_t i = 1; i < ray_len(msg); i++)
         mark_ipc_literal_fallbacks(elems[i]);
 }
+
+/* Core v3.6.0 additions. */
+#include <string.h>
+#include "core/sock.h"
+#include "core/poll.h"
+
+/* Pure parsing, used by `\p HOST:PORT` and `.sys.*` address splitting.
+ * Kept identical to the released core's sock.c helper. */
+bool ray_sock_split_host(const char* s, size_t len, const char** host,
+                         size_t* hlen, size_t* rest) {
+    const char* colon;
+    if (len > 0 && s[0] == '[') {
+        const char* rb = memchr(s, ']', len);
+        if (!rb || (size_t)(rb - s) + 1 >= len || rb[1] != ':') return false;
+        *host = s + 1;
+        *hlen = (size_t)(rb - s) - 1;
+        colon = rb + 1;
+    } else {
+        colon = memchr(s, ':', len);
+        if (!colon) return false;
+        *host = s;
+        *hlen = (size_t)(colon - s);
+    }
+    *rest = (size_t)(colon - s) + 1;
+    return true;
+}
+/* No socket is ever bound and no poll has listeners in the browser. */
+int ray_sock_listen_name(ray_sock_t s, char* host, size_t cap) {
+    (void)s; if (host && cap) host[0] = '\0'; return -1;
+}
+int ray_poll_listener_port(ray_poll_t* poll, int64_t id) { (void)poll; (void)id; return -1; }
+/* No poll can be created (poll.c is not linked), so there is nothing to empty. */
+void ray_poll_empty(ray_poll_t* poll) { (void)poll; }
+/* No connection exists: serial 0 means "none", and a drop of it does nothing. */
+uint64_t ray_ipc_handle_serial(int64_t handle) { (void)handle; return 0; }
+void ray_ipc_drop(int64_t handle, uint64_t serial) { (void)handle; (void)serial; }
+bool ray_ipc_current_open(void) { return false; }
+/* The transport policy is fixed to TCP and transmit limits cannot be set
+ * here, so the runtime-destroy reset has no state to restore. */
+void ray_ipc_settings_reset(void) {}
+/* No REPL remote session exists in the browser runtime. */
+void ray_repl_runtime_end(void) {}

@@ -41,6 +41,9 @@ jobs:
       - name: Test runtime, declarations, and documented API
         run: npm test
 
+      - name: Test stack headroom under Emscripten stack checks
+        run: npm run test:stack-check
+
       - name: Test browser examples
         run: npm run test:examples
 

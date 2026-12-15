@@ -1,6 +1,6 @@
 {
   "name": "rayforce-wasm",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "RayforceDB WASM SDK - High-performance columnar database in WebAssembly",
   "type": "module",
   "main": "dist/index.js",
@@ -25,10 +25,17 @@
   "scripts": {
     "build": "make app",
     "build:dev": "make dev",
-    "test": "node test.mjs && node test-contract.mjs",
-    "test:examples": "node test-examples.mjs",
+    "test": "node test.mjs && node test-contract.mjs && node test-released35.mjs && node test-dict-decoding.mjs && node test-sdk-abi.mjs && node test-timespan-allocation-unit.mjs && node test-sdk-diagnostics.mjs && node test-sdk-list-diagnostics.mjs && node test-build-pin.mjs && node test-bugs.mjs && node test-i64-scalars.mjs && node test-temporal.mjs && node test-dict-has.mjs && node test-memory-safety.mjs && npm run test:types",
+    "test:i64": "node test-i64-scalars.mjs",
+    "test:profiles": "node test-build-profiles.mjs release && node test-build-profiles.mjs debug",
+    "test:examples": "node test-examples.mjs && node test-sdk-abi-browser.mjs",
     "prepublishOnly": "npm run build && npm test && npm run test:examples",
-    "serve": "python3 -m http.server 8080"
+    "serve": "python3 -m http.server 8080",
+    "test:types": "tsc --noEmit --strict --target ES2020 --module NodeNext --moduleResolution NodeNext test/typed-timespan.ts test/typed-create.ts",
+    "test:wire4": "npm test",
+    "test:wire4:examples": "npm run test:examples",
+    "test:sdk-abi:browser": "node test-sdk-abi-browser.mjs",
+    "test:stack-check": "make wasm-stack-check && RAYFORCE_WASM_PATH=build/stack-check/rayforce.js node test-memory-safety.mjs"
   },
   "keywords": [
     "rayforce",
@@ -52,6 +59,7 @@
     "access": "public"
   },
   "devDependencies": {
-    "playwright": "^1.57.0"
+    "playwright": "^1.57.0",
+    "typescript": "5.9.3"
   }
 }

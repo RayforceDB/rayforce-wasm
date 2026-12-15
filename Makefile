@@ -11,17 +11,20 @@
 RAYFORCE_GITHUB = https://github.com/RayforceDB/rayforce.git
 # Pin production builds to a released engine tag. The upstream repository's
 # default branch is `dev`, so cloning without a ref can package unreleased code.
-RAYFORCE_REF ?= v2.5.13
+RELEASED_CORE_VERSION := 3.5.0
+RELEASED_CORE_COMMIT := 61a56d835f6c0d0b1ffe4dc82e33537b184de9da
+RAYFORCE_REF ?= v$(RELEASED_CORE_VERSION)
+RAYFORCE_COMMIT ?= $(RELEASED_CORE_COMMIT)
 EXEC_DIR = $(shell pwd)
 BUILD_DIR = $(EXEC_DIR)/build
 DIST_DIR = $(EXEC_DIR)/dist
 SRC_DIR = $(EXEC_DIR)/src
 OBJ_DIR = $(BUILD_DIR)/obj
-RAYFORCE_PATCH = $(EXEC_DIR)/patches/rayforce-v2.5.13-wasm.patch
+RAYFORCE_PATCH ?= $(EXEC_DIR)/patches/rayforce-v3.5.0-wasm.patch
 
-# Rayforce source location: use RAYFORCE_SRC_DIR env var or default to ../rayforce
-# v2 layout: public umbrella header in include/, sources nested under src/{core,io,lang,mem,ops,store,table,vec}.
-RAYFORCE_SRC_DIR ?= ../rayforce
+# Use the pinned nested checkout by default; external source requires an explicit override.
+# Core layout: public umbrella header in include/, sources nested under src/{core,io,lang,mem,ops,store,table,vec}.
+RAYFORCE_SRC_DIR ?= $(SRC_DIR)/rayforce-repo
 RAYFORCE_SRC     = $(RAYFORCE_SRC_DIR)/src
 RAYFORCE_INC     = $(RAYFORCE_SRC_DIR)/include
 
@@ -36,13 +39,22 @@ EMSCRIPTEN_VERSION ?= 6.0.6
 
 # Rayforce version/build metadata comes from the engine checkout, not this
 # wrapper repository.
-RAYFORCE_VERSION ?= $(shell git -C $(RAYFORCE_SRC_DIR) describe --tags --match 'v[0-9]*.[0-9]*.[0-9]*' --abbrev=0 2>/dev/null | sed 's/^v//')
+RAYFORCE_SOURCE_COMMIT := $(shell git -C $(RAYFORCE_SRC_DIR) rev-parse HEAD 2>/dev/null)
+RAYFORCE_VERSION ?= $(shell git -C $(RAYFORCE_SRC_DIR) describe --tags --exact-match --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null | sed 's/^v//')
 ifeq ($(strip $(RAYFORCE_VERSION)),)
-  RAYFORCE_VERSION := $(patsubst v%,%,$(RAYFORCE_REF))
+  # A shallow fetch may not install a local tag. Recognize only the known
+  # released source SHA; never turn an arbitrary REF label into engine metadata.
+  ifeq ($(RAYFORCE_SOURCE_COMMIT),$(RELEASED_CORE_COMMIT))
+    RAYFORCE_VERSION := $(RELEASED_CORE_VERSION)
+  else
+    RAYFORCE_VERSION := 0.0.0
+  endif
 endif
-VERSION_MAJOR := $(word 1,$(subst ., ,$(RAYFORCE_VERSION)))
-VERSION_MINOR := $(word 2,$(subst ., ,$(RAYFORCE_VERSION)))
-VERSION_PATCH := $(word 3,$(subst ., ,$(RAYFORCE_VERSION)))
+# Keep numeric C macros valid when an explicitly selected preview has a suffix.
+VERSION_NUMERIC := $(firstword $(subst -, ,$(RAYFORCE_VERSION)))
+VERSION_MAJOR := $(word 1,$(subst ., ,$(VERSION_NUMERIC)))
+VERSION_MINOR := $(word 2,$(subst ., ,$(VERSION_NUMERIC)))
+VERSION_PATCH := $(word 3,$(subst ., ,$(VERSION_NUMERIC)))
 RAYFORCE_GIT_COMMIT := $(shell git -C $(RAYFORCE_SRC_DIR) rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_DATE := $(shell date -u +%Y-%m-%d)
 
@@ -75,6 +87,17 @@ WASM_CFLAGS = -fPIC -Wall -std=$(STD) -O3 -msimd128 \
 	-ffp-contract=fast -fno-signed-zeros -fno-trapping-math -funroll-loops \
 	-DSYS_MALLOC $(RAYFORCE_DEFS)
 
+# Match the core codec's strict arithmetic even in the optimized WASM build.
+STRICT_FP_CFLAGS = -fno-fast-math -fno-unsafe-math-optimizations -fno-associative-math -fno-reciprocal-math -fsigned-zeros -ffp-contract=off
+FP_STRICT_store/enc_alp = $(STRICT_FP_CFLAGS)
+FP_STRICT_ops/aggseq = $(STRICT_FP_CFLAGS)
+FP_STRICT_ops/comom = $(STRICT_FP_CFLAGS)
+
+# The core's grouped queries need more than Emscripten's 64 KB default stack.
+# Release builds have no overflow check, so an overrun would silently write
+# into the static data below the stack.
+WASM_STACK_SIZE ?= 1048576
+
 # Debug flags for development
 # -g                 : Debug symbols
 # -O0                : No optimization (for debugging)
@@ -95,6 +118,7 @@ DEBUG_CFLAGS = -fPIC -Wall -std=$(STD) -g -O0 -DDEBUG -DSYS_MALLOC \
 
 WASM_LDFLAGS = \
 	-s ALLOW_MEMORY_GROWTH=1 \
+	-s STACK_SIZE=$(WASM_STACK_SIZE) \
 	-s WASM_BIGINT=0 \
 	-s MODULARIZE=1 \
 	-s EXPORT_ES6=1 \
@@ -108,6 +132,7 @@ WASM_LDFLAGS = \
 
 DEBUG_LDFLAGS = \
 	-s ALLOW_MEMORY_GROWTH=1 \
+	-s STACK_SIZE=$(WASM_STACK_SIZE) \
 	-s WASM_BIGINT=0 \
 	-s MODULARIZE=1 \
 	-s EXPORT_ES6=1 \
@@ -145,6 +170,7 @@ EXPORTED_FUNCTIONS = [ \
 	'_TYPE_CODE_DATE', \
 	'_TYPE_CODE_TIME', \
 	'_TYPE_CODE_TIMESTAMP', \
+	'_TYPE_CODE_TIMESPAN', \
 	'_TYPE_CODE_GUID', \
 	'_TYPE_CODE_SYM', \
 	'_TYPE_CODE_STR', \
@@ -158,6 +184,7 @@ EXPORTED_FUNCTIONS = [ \
 	'_is_obj_atom', \
 	'_is_obj_vector', \
 	'_is_obj_null', \
+	'_null_obj', \
 	'_is_obj_error', \
 	'_get_error_info', \
 	'_get_error_message', \
@@ -177,6 +204,15 @@ EXPORTED_FUNCTIONS = [ \
 	'_init_date', \
 	'_init_time', \
 	'_init_timestamp', \
+	'_init_timespan_parts', \
+	'_init_i64_parts', \
+	'_init_timestamp_parts', \
+	'_read_i64_lo', \
+	'_read_i64_hi', \
+	'_timespan_vec_mark_nulls', \
+	'_timespan_vec_set_parts', \
+	'_read_timespan_lo', \
+	'_read_timespan_hi', \
 	'_init_symbol_str', \
 	'_init_string_str', \
 	'_read_b8', \
@@ -209,6 +245,8 @@ EXPORTED_FUNCTIONS = [ \
 	'_dict_keys', \
 	'_dict_vals', \
 	'_dict_get', \
+	'_dict_has', \
+	'_dict_key_type', \
 	'_init_table', \
 	'_table_keys', \
 	'_table_vals', \
@@ -221,7 +259,11 @@ EXPORTED_FUNCTIONS = [ \
 	'_table_upsert', \
 	'_intern_symbol', \
 	'_global_set', \
-	'_get_type_name' \
+	'_dispose_owned_error', \
+	'_get_type_name', \
+	'_emscripten_stack_get_base', \
+	'_emscripten_stack_get_end', \
+	'_emscripten_stack_get_current' \
 ]
 
 # Emscripten runtime methods available to JavaScript
@@ -271,7 +313,13 @@ WASM_MAIN = $(SRC_DIR)/main.c
 WASM_MAIN_OBJ = $(OBJ_DIR)/main.o
 
 # All objects for linking
-ALL_OBJS = $(CORE_OBJS) $(WASM_MAIN_OBJ)
+WASM_PLATFORM_OBJ = $(OBJ_DIR)/platform-stubs.o
+ALL_OBJS = $(CORE_OBJS) $(WASM_MAIN_OBJ) $(WASM_PLATFORM_OBJ)
+
+# Keep DEBUG objects independent; release paths and archive stay unchanged.
+DEBUG_OBJ_DIR = $(BUILD_DIR)/obj-debug
+DEBUG_CORE_OBJS = $(patsubst $(RAYFORCE_SRC)/%.c, $(DEBUG_OBJ_DIR)/%.o, $(CORE_SRCS))
+DEBUG_ALL_OBJS = $(DEBUG_CORE_OBJS) $(DEBUG_OBJ_DIR)/main.o $(DEBUG_OBJ_DIR)/platform-stubs.o
 
 # ============================================================================
 # Default Target
@@ -286,12 +334,9 @@ default: wasm
 # Pull rayforce sources from GitHub
 # Clone rayforce repo (for CI or fresh setup)
 pull:
-	@echo "⬇️  Cloning rayforce $(RAYFORCE_REF) from GitHub..."
-	@rm -rf $(SRC_DIR)/rayforce-repo
-	@git clone --depth 1 --branch $(RAYFORCE_REF) $(RAYFORCE_GITHUB) $(SRC_DIR)/rayforce-repo
-	@git -C $(SRC_DIR)/rayforce-repo apply $(RAYFORCE_PATCH)
-	@echo "✅ Rayforce cloned to $(SRC_DIR)/rayforce-repo"
-	@echo "   Build with: RAYFORCE_SRC_DIR=$(SRC_DIR)/rayforce-repo make wasm"
+	@echo "⬇️  Fetching rayforce $(RAYFORCE_REF), verifying $(RAYFORCE_COMMIT)..."
+	@sh scripts/fetch-core.sh "$(SRC_DIR)/rayforce-repo" "$(RAYFORCE_GITHUB)" "$(RAYFORCE_REF)" "$(RAYFORCE_COMMIT)" "$(RAYFORCE_PATCH)"
+	@echo "✅ Verified and patched core at $(SRC_DIR)/rayforce-repo"
 
 # ============================================================================
 # Build Rules
@@ -315,10 +360,26 @@ $(DIST_DIR):
 # obj/lang/eval.o), so the recipe creates the parent dir on demand.
 $(OBJ_DIR)/%.o: $(RAYFORCE_SRC)/%.c | $(OBJ_DIR)
 	@mkdir -p $(@D)
-	$(CC) -I$(RAYFORCE_INC) -I$(RAYFORCE_SRC) -c $< $(CFLAGS) -o $@
+	$(CC) -I$(RAYFORCE_INC) -I$(RAYFORCE_SRC) -c $< $(CFLAGS) $(FP_STRICT_$*) -o $@
 
 # Compile WASM main entry point
 $(WASM_MAIN_OBJ): $(WASM_MAIN) | $(OBJ_DIR)
+	$(CC) -I$(RAYFORCE_INC) -I$(RAYFORCE_SRC) -c $< $(CFLAGS) -o $@
+
+$(WASM_PLATFORM_OBJ): $(SRC_DIR)/platform-stubs.c | $(OBJ_DIR)
+	$(CC) -I$(RAYFORCE_INC) -I$(RAYFORCE_SRC) -c $< $(CFLAGS) -o $@
+
+# Debug compiles never read or overwrite release objects/the release archive.
+$(DEBUG_OBJ_DIR)/%.o: $(RAYFORCE_SRC)/%.c
+	@mkdir -p $(@D)
+	$(CC) -I$(RAYFORCE_INC) -I$(RAYFORCE_SRC) -c $< $(CFLAGS) $(FP_STRICT_$*) -o $@
+
+$(DEBUG_OBJ_DIR)/main.o: $(WASM_MAIN)
+	@mkdir -p $(@D)
+	$(CC) -I$(RAYFORCE_INC) -I$(RAYFORCE_SRC) -c $< $(CFLAGS) -o $@
+
+$(DEBUG_OBJ_DIR)/platform-stubs.o: $(SRC_DIR)/platform-stubs.c
+	@mkdir -p $(@D)
 	$(CC) -I$(RAYFORCE_INC) -I$(RAYFORCE_SRC) -c $< $(CFLAGS) -o $@
 
 # Build static library
@@ -331,7 +392,7 @@ $(BUILD_DIR)/lib$(TARGET).a: $(CORE_OBJS)
 
 # Build optimized WASM release with SDK
 wasm: CFLAGS = $(WASM_CFLAGS)
-wasm: check-emcc $(DIST_DIR) $(BUILD_DIR)/lib$(TARGET).a $(WASM_MAIN_OBJ)
+wasm: check-emcc $(DIST_DIR) $(BUILD_DIR)/lib$(TARGET).a $(WASM_MAIN_OBJ) $(WASM_PLATFORM_OBJ)
 	$(CC) -I$(SRC_DIR) $(CFLAGS) -o $(DIST_DIR)/$(TARGET).js \
 		$(ALL_OBJS) \
 		-s "EXPORTED_FUNCTIONS=$(EXPORTED_FUNCTIONS)" \
@@ -348,18 +409,33 @@ wasm: check-emcc $(DIST_DIR) $(BUILD_DIR)/lib$(TARGET).a $(WASM_MAIN_OBJ)
 
 # Build debug version with assertions and safety checks
 wasm-debug: CFLAGS = $(DEBUG_CFLAGS)
-wasm-debug: check-emcc $(DIST_DIR) $(BUILD_DIR)/lib$(TARGET).a $(WASM_MAIN_OBJ)
+wasm-debug: check-emcc $(DIST_DIR) $(DEBUG_ALL_OBJS)
 	$(CC) -I$(SRC_DIR) $(CFLAGS) -o $(DIST_DIR)/$(TARGET)-debug.js \
+		$(DEBUG_ALL_OBJS) \
+		-s "EXPORTED_FUNCTIONS=$(EXPORTED_FUNCTIONS)" \
+		-s "EXPORTED_RUNTIME_METHODS=$(EXPORTED_RUNTIME_METHODS)" \
+		$(DEBUG_LDFLAGS)
+	@echo "✅ Debug WASM build complete: $(DIST_DIR)/$(TARGET)-debug.js"
+
+# Release objects linked with stack checks: Emscripten writes cookies at the
+# stack end and instruments every SP change.  Used by test:stack-check.
+STACK_CHECK_DIR = $(BUILD_DIR)/stack-check
+wasm-stack-check: CFLAGS = $(WASM_CFLAGS)
+wasm-stack-check: check-emcc $(BUILD_DIR)/lib$(TARGET).a $(WASM_MAIN_OBJ) $(WASM_PLATFORM_OBJ)
+	@mkdir -p $(STACK_CHECK_DIR)
+	$(CC) -I$(SRC_DIR) $(CFLAGS) -o $(STACK_CHECK_DIR)/$(TARGET).js \
 		$(ALL_OBJS) \
 		-s "EXPORTED_FUNCTIONS=$(EXPORTED_FUNCTIONS)" \
 		-s "EXPORTED_RUNTIME_METHODS=$(EXPORTED_RUNTIME_METHODS)" \
-		$(DEBUG_LDFLAGS) \
+		$(WASM_LDFLAGS) \
+		-s STACK_OVERFLOW_CHECK=2 \
+		-s ASSERTIONS=1 \
 		-L$(BUILD_DIR) -l$(TARGET)
-	@echo "✅ Debug WASM build complete: $(DIST_DIR)/$(TARGET)-debug.js"
+	@echo "✅ Stack-checked WASM build complete: $(STACK_CHECK_DIR)/$(TARGET).js"
 
 # Build with preloaded examples (standalone version)
 wasm-standalone: CFLAGS = $(WASM_CFLAGS)
-wasm-standalone: check-emcc $(DIST_DIR) $(BUILD_DIR)/lib$(TARGET).a $(WASM_MAIN_OBJ)
+wasm-standalone: check-emcc $(DIST_DIR) $(BUILD_DIR)/lib$(TARGET).a $(WASM_MAIN_OBJ) $(WASM_PLATFORM_OBJ)
 	@mkdir -p $(BUILD_DIR)/examples
 	@cp -r $(RAYFORCE_SRC_DIR)/examples/* $(BUILD_DIR)/examples/ 2>/dev/null || true
 	$(CC) -I$(SRC_DIR) $(CFLAGS) -o $(DIST_DIR)/$(TARGET)-standalone.js \
@@ -367,6 +443,7 @@ wasm-standalone: check-emcc $(DIST_DIR) $(BUILD_DIR)/lib$(TARGET).a $(WASM_MAIN_
 		-s "EXPORTED_FUNCTIONS=$(EXPORTED_FUNCTIONS)" \
 		-s "EXPORTED_RUNTIME_METHODS=$(EXPORTED_RUNTIME_METHODS)" \
 		-s ALLOW_MEMORY_GROWTH=1 \
+	-s STACK_SIZE=$(WASM_STACK_SIZE) \
 		--preload-file $(BUILD_DIR)/examples@/examples \
 		-L$(BUILD_DIR) -l$(TARGET)
 	@echo "✅ Standalone WASM build complete: $(DIST_DIR)/$(TARGET)-standalone.js"
@@ -380,7 +457,8 @@ app: check-emcc pull
 	RAYFORCE_SRC_DIR=$(SRC_DIR)/rayforce-repo $(MAKE) wasm
 	@echo "🎉 Full build from GitHub complete!"
 
-# Build from local rayforce (default: ../rayforce)
+# Rebuild configured sources without fetching (default: src/rayforce-repo).
+# External sources require RAYFORCE_SRC_DIR=/path/to/rayforce explicitly.
 dev: wasm
 	@echo "🎉 Development build complete!"
 
@@ -395,12 +473,7 @@ serve:
 
 # Run tests
 test:
-	@echo "🧪 Running WASM tests..."
-	@if [ -f "tests/run_tests.js" ]; then \
-		node tests/run_tests.js; \
-	else \
-		echo "No tests configured yet"; \
-	fi
+	npm test
 
 # ============================================================================
 # Clean Targets
@@ -408,7 +481,7 @@ test:
 
 clean:
 	@echo "🧹 Cleaning build artifacts..."
-	@rm -rf $(OBJ_DIR)
+	@rm -rf $(OBJ_DIR) $(DEBUG_OBJ_DIR)
 	@rm -rf $(DIST_DIR)
 	@rm -rf $(BUILD_DIR)/lib$(TARGET).a
 	@echo "✅ Clean complete"
@@ -432,11 +505,12 @@ help:
 	@echo "Build Targets:"
 	@echo "  make wasm          - Build optimized WASM module (ES6)"
 	@echo "  make wasm-debug    - Build debug version with assertions"
+	@echo "  make wasm-stack-check - Release objects linked with stack checks (build/stack-check)"
 	@echo "  make wasm-standalone - Build with preloaded examples"
 	@echo ""
 	@echo "High-level Commands:"
 	@echo "  make app           - Full build from GitHub (pull + wasm)"
-	@echo "  make dev           - Development build from local sources"
+	@echo "  make dev           - Rebuild configured sources, no fetch or sync"
 	@echo ""
 	@echo "Utility:"
 	@echo "  make serve         - Start HTTP server for testing"
@@ -472,5 +546,5 @@ show-flags:
 	@echo "RAYFORCE_VERSION: $(RAYFORCE_VERSION)"
 	@echo "RAYFORCE_GIT_COMMIT: $(RAYFORCE_GIT_COMMIT)"
 
-.PHONY: default pull check-emcc wasm wasm-debug wasm-standalone \
+.PHONY: default pull check-emcc wasm wasm-debug wasm-stack-check wasm-standalone \
 	app dev serve test clean clean-all help show-sources show-flags

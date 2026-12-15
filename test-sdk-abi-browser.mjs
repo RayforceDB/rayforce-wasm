@@ -66,8 +66,8 @@ try {
   const main = await openPage('/examples/index.html');
   await main.page.waitForFunction(() => globalThis.rf?.version);
 
-  const nativeFrames = JSON.parse(await readFile(join(root, 'test/fixtures/core-v3.5.0-wire.json'), 'utf8'));
-  assert.equal(nativeFrames.core, 'v3.5.0/61a56d835f6c0d0b1ffe4dc82e33537b184de9da');
+  const nativeFrames = JSON.parse(await readFile(join(root, 'test/fixtures/core-v3.6.0-wire.json'), 'utf8'));
+  assert.equal(nativeFrames.core, 'v3.6.0/518d7d12c8da06692a547f38dbd5879ed4662f18');
   assert.equal(nativeFrames.wire, 4);
   assert.deepEqual(await main.page.evaluate((frames) => {
     const rf = globalThis.rf;

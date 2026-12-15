@@ -11,8 +11,8 @@
 RAYFORCE_GITHUB = https://github.com/RayforceDB/rayforce.git
 # Pin production builds to a released engine tag. The upstream repository's
 # default branch is `dev`, so cloning without a ref can package unreleased code.
-RELEASED_CORE_VERSION := 3.5.0
-RELEASED_CORE_COMMIT := 61a56d835f6c0d0b1ffe4dc82e33537b184de9da
+RELEASED_CORE_VERSION := 3.6.0
+RELEASED_CORE_COMMIT := 518d7d12c8da06692a547f38dbd5879ed4662f18
 RAYFORCE_REF ?= v$(RELEASED_CORE_VERSION)
 RAYFORCE_COMMIT ?= $(RELEASED_CORE_COMMIT)
 EXEC_DIR = $(shell pwd)
@@ -20,7 +20,7 @@ BUILD_DIR = $(EXEC_DIR)/build
 DIST_DIR = $(EXEC_DIR)/dist
 SRC_DIR = $(EXEC_DIR)/src
 OBJ_DIR = $(BUILD_DIR)/obj
-RAYFORCE_PATCH ?= $(EXEC_DIR)/patches/rayforce-v3.5.0-wasm.patch
+RAYFORCE_PATCH ?= $(EXEC_DIR)/patches/rayforce-v3.6.0-wasm.patch
 
 # Use the pinned nested checkout by default; external source requires an explicit override.
 # Core layout: public umbrella header in include/, sources nested under src/{core,io,lang,mem,ops,store,table,vec}.

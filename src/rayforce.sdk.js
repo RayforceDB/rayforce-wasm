@@ -1539,15 +1539,18 @@ class Dict extends RayObject {
 
   /**
    * Box a lookup key as the atom the engine compares against the keys
-   * vector.  The engine matches atom type to key type exactly, so a plain JS
-   * value is boxed to suit this dict's keys:
+   * vector.  A plain JS value is boxed to suit this dict's keys:
    *   - a RayObject is used as given (and stays the caller's to drop);
    *   - a string becomes a symbol, or a string atom for STR keys;
    *   - an integer number or a bigint becomes an I64 for I64 keys;
    *   - a number becomes an F64 for F64 keys.
-   * A key boxed this way is only compared, never converted: a RayObject of
-   * another type than the keys, or a string on a dict whose keys are neither
-   * symbols nor strings, is simply not found.  What throws is a plain value
+   * A key boxed this way is only compared, never converted.  A RayObject of
+   * another type than the keys is compared as the engine compares atoms
+   * (core v3.6.0+): a numeric atom finds a numeric key of equal value
+   * (rf.f64(2) finds I64 key 2), a TIMESPAN follows duration equality, and
+   * any other pair of types (a symbol on I64 keys, a string on a dict whose
+   * keys are neither symbols nor strings) is simply not found.  What throws
+   * is a plain value
    * that cannot be boxed for this dict:
    *   - TypeError for a non-integer number on I64 keys, a bigint on F64
    *     keys, or a number/bigint on keys that are neither I64 nor F64;
@@ -1611,8 +1614,10 @@ class Dict extends RayObject {
    * integer number or a bigint matches an I64 key and a number matches an F64
    * key.  For any other key type pass a RayObject of that type, e.g.
    * `rf.i32(1)` or `rf.date(d)`.  A key of a different type than the dict's
-   * keys (a string on I64 keys, a RayObject of another type) is not an error:
-   * it is not in the dict, so the answer is false.
+   * keys is not an error.  Since core v3.6.0 a numeric RayObject matches a
+   * numeric key of equal value (`rf.f64(2)` on I64 keys 1 2 3 is true), as
+   * the engine's `=` compares atoms. B8 true and TIMESPAN 2n also match I64 1 and 2. A mismatch (a string on I64
+   * keys, a symbol on numeric keys) is not in the dict, so the answer is false.
    * @param {string|number|bigint|RayObject} key
    * @returns {boolean}
    * @throws {TypeError} for a number or bigint this dict's key type cannot

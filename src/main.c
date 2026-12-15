@@ -9,7 +9,7 @@
 
 /* ABI and wrapper ownership changes adapted from kurumpa, rayforce-wasm
  * PR #5 at 4c2e8d4f; pre-narrowing bounds, explicit UTF-8 byte lengths and
- * owned-error disposal are corrected here for released core v3.5.0. */
+ * owned-error disposal are corrected here for released core v3.6.0. */
 #include <emscripten.h>
 #include <math.h>
 #include <stdio.h>

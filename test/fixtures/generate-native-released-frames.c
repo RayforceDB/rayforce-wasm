@@ -2,6 +2,11 @@
 #include <rayforce.h>
 #include "lang/eval.h"
 #include "store/serde.h"
+/* Build with -DCORE_LABEL='"vX.Y.Z/<full commit>"' naming the unmodified
+ * released checkout it is linked against; stdout is core-vX.Y.Z-wire.json. */
+#ifndef CORE_LABEL
+#error "define CORE_LABEL as \"vX.Y.Z/<commit>\""
+#endif
 static const char* exprs[] = {
     "1",
     "0D00:00:00.000000001",
@@ -14,7 +19,7 @@ static const char* exprs[] = {
 int main(void) {
     ray_runtime_t* rt = ray_runtime_create(0, NULL);
     if (!rt) return 1;
-    printf("{\"core\":\"v3.5.0/61a56d835f6c0d0b1ffe4dc82e33537b184de9da\",\"wire\":%d,\"cases\":[", RAY_SERDE_WIRE_VERSION);
+    printf("{\"core\":\"%s\",\"wire\":%d,\"cases\":[", CORE_LABEL, RAY_SERDE_WIRE_VERSION);
     for (size_t i = 0; i < sizeof(exprs)/sizeof(exprs[0]); i++) {
         bool is_error = i == sizeof(exprs)/sizeof(exprs[0]) - 1;
         ray_t* obj = is_error ? ray_error("domain", "wire4 exact diagnostic") : ray_eval_str(exprs[i]);

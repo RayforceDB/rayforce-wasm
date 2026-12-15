@@ -70,8 +70,10 @@ them (no connection, no listener, serial 0).
 
 Since core v3.6.0 a dictionary lookup with a key atom of another numeric type
 matches by value, as the engine's `=` does: `dict.has(rf.f64(2))` is true
-on I64 keys `1 2 3` (it was false on v3.5.0). Non-numeric mismatches (a
-symbol on I64 keys) still miss. Plain JS keys are boxed as before.
+on I64 keys `1 2 3` (it was false on v3.5.0). `rf.b8(true)` and
+`rf.timespan(2n)` also match `1` and `2` respectively. An I64 probe can
+match an equal F64 key. Symbols on I64 keys still miss. Plain JS keys are
+boxed as before.
 
 Dictionary conversion and iteration use the already-decoded SYM keys rather
 than treating their text as numeric IDs. This narrowly adapts the dictionary
@@ -79,7 +81,7 @@ key/retained-wrapper cleanup from PR #5, with explicit own-property handling for
 `__proto__`. It covers SYM-key dictionaries with LIST values; it does not add a
 lossless JS representation for every possible native dictionary key/value layout.
 The index/length ABI and wrapper ownership changes also adapt kurumpa's PR #5,
-with corrections for the pinned v3.5.0 core. JS-facing indices and lengths use
+with corrections for the pinned v3.6.0 core. JS-facing indices and lengths use
 validated doubles rather than legalized non-final `int64_t` parameters. Raw
 WASM callers must use the updated index/length signatures, not the previous
 legalized low/high argument convention. SDK vector byte capacity is checked

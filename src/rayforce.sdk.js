@@ -1616,7 +1616,7 @@ class Dict extends RayObject {
    * `rf.i32(1)` or `rf.date(d)`.  A key of a different type than the dict's
    * keys is not an error.  Since core v3.6.0 a numeric RayObject matches a
    * numeric key of equal value (`rf.f64(2)` on I64 keys 1 2 3 is true), as
-   * the engine's `=` compares atoms; any other mismatch (a string on I64
+   * the engine's `=` compares atoms. B8 true and TIMESPAN 2n also match I64 1 and 2. A mismatch (a string on I64
    * keys, a symbol on numeric keys) is not in the dict, so the answer is false.
    * @param {string|number|bigint|RayObject} key
    * @returns {boolean}

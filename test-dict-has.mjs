@@ -292,6 +292,15 @@ check('a numeric RayObject key of another type matches by value', () => withDict
     try { assert.equal(v.toJS(), 30); } finally { v.drop(); }
   } finally { gone.drop(); i.drop(); f.drop(); }
 }));
+check('B8 and TIMESPAN probes match equal I64 keys', () => withDict(INT_KEYS, d => {
+  const one = rf.b8(true), two = rf.timespan(2n), missing = rf.timespan(4n);
+  try { assert.deepEqual([d.has(one), d.has(two), d.has(missing)], [true, true, false]); }
+  finally { missing.drop(); two.drop(); one.drop(); }
+}));
+check('an I64 probe matches an equal F64 key', () => withDict('(dict [1.0 2.5] (list 1 null))', d => {
+  const one = rf.i64(1);
+  try { assert.equal(d.has(one), true); } finally { one.drop(); }
+}));
 check('unsupported key values throw', () => withDict(NULLS, d => {
   for (const bad of [null, undefined, true, {}, [], new Date(0)]) {
     assert.throws(() => d.has(bad), TypeError, `has(${String(bad)})`);

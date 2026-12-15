@@ -1,4 +1,4 @@
-# ABI fixes and remaining limits on the v3.5.0 branch
+# ABI fixes and remaining limits on the v3.6.0 core
 
 Two findings originally measured on `cc1b51d` (core v3.5.0, Emscripten
 6.0.6). The scalar bridge defect below is now fixed; its examples preserve

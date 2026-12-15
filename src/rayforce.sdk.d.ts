@@ -282,7 +282,7 @@ export declare class Dict extends RayObject {
    * pass a RayObject of that type. A key of a different type than the
    * dict's keys is not an error. Since core v3.6.0 a numeric RayObject
    * matches a numeric key of equal value (`rf.f64(2)` on I64 keys), as the
-   * engine compares atoms; any other mismatch (a string on I64 keys, a
+   * engine compares atoms. B8 true and TIMESPAN 2n also match I64 1 and 2. A mismatch (a string on I64 keys, a
    * symbol on numeric keys) is not in the dict, so the result is false.
    *
    * Throws TypeError for a number or bigint the dict's key type cannot take
